@@ -37,6 +37,8 @@ NO_BOARD_CLEAN=0
 CLI_AUTO_COMMIT=""
 AUTO_COMMIT=0
 AUTO_PUSH=0
+GIT_AUTHOR_NAME_OVERRIDE=""
+GIT_AUTHOR_EMAIL_OVERRIDE=""
 COMMIT_MSG=""
 MSG_FILE=""
 KERNEL_VERSION_OVERRIDE=""
@@ -98,6 +100,8 @@ SDK 编译与模块同步:
   --skip-verify             跳过打包前权限体检
   --auto-commit             自动以 SDK_USER 身份在数据仓提交 .gitattributes / overlay / meta (差异提取模式下已默认开启)
   --auto-push               自动提交并推送数据仓当前分支到 origin (需先配置远端免密凭据)
+  --git-author-name <name>  仅本次临时覆盖 Git 提交人姓名 (不修改机器或仓库的 git config)
+  --git-author-email <mail> 仅本次临时覆盖 Git 提交人邮箱 (不修改机器或仓库的 git config)
   --dry-run                 只做只读检查与环境预检（无需 root，不改动任何 SDK 产物、数据仓或板端）
   -h, --help                显示此帮助
 EOF
@@ -193,6 +197,16 @@ while [[ $# -gt 0 ]]; do
             CLI_AUTO_COMMIT=1
             AUTO_PUSH=1
             shift
+            ;;
+        --git-author-name)
+            [[ $# -lt 2 ]] && { echo "错误: --git-author-name 需要参数" >&2; exit 1; }
+            GIT_AUTHOR_NAME_OVERRIDE="$2"
+            shift 2
+            ;;
+        --git-author-email)
+            [[ $# -lt 2 ]] && { echo "错误: --git-author-email 需要参数" >&2; exit 1; }
+            GIT_AUTHOR_EMAIL_OVERRIDE="$2"
+            shift 2
             ;;
         -m|--msg)
             [[ $# -lt 2 ]] && { echo "错误: -m/--msg 需要参数" >&2; exit 1; }
@@ -527,24 +541,34 @@ preflight_git_repo() {
     fi
 
     local failed=0
-    local g_name g_email
-    g_name="$(run_as_sdk_user "git -C '$REPO_DIR' config user.name 2>/dev/null || true")"
-    g_email="$(run_as_sdk_user "git -C '$REPO_DIR' config user.email 2>/dev/null || true")"
+    local g_name g_email g_src
+    if [[ -n "$GIT_AUTHOR_NAME_OVERRIDE" ]]; then
+        g_name="$GIT_AUTHOR_NAME_OVERRIDE"
+        g_src="本次临时指定"
+    else
+        g_name="$(run_as_sdk_user "git -C '$REPO_DIR' config user.name 2>/dev/null || true")"
+        g_src="$(run_as_sdk_user "git -C '$REPO_DIR' config --show-origin user.name 2>/dev/null | awk '{print \$1}' || true")"
+    fi
+    if [[ -n "$GIT_AUTHOR_EMAIL_OVERRIDE" ]]; then
+        g_email="$GIT_AUTHOR_EMAIL_OVERRIDE"
+    else
+        g_email="$(run_as_sdk_user "git -C '$REPO_DIR' config user.email 2>/dev/null || true")"
+    fi
 
     if [[ -z "$g_name" || -z "$g_email" ]]; then
         if [[ $AUTO_COMMIT -eq 1 ]]; then
             if [[ "$mode" == "strict" ]]; then
                 ui_err "数据仓未配置 Git user.name / user.email，无法自动提交！"
-                echo "  请先执行: git -C '$REPO_DIR' config user.name 'YourName' && git -C '$REPO_DIR' config user.email 'you@example.com'" >&2
+                echo "  请先配置或通过 --git-author-name / --git-author-email 临时指定本次提交身份。" >&2
                 failed=1
             else
-                ui_warn "Git 身份未配置 (user.name/email 缺失)，正式 --auto-commit 会失败"
+                ui_warn "Git 身份未配置 (user.name/email 缺失)，正式自动提交会被拦截"
             fi
         elif [[ "$mode" == "warn" ]]; then
-            ui_warn "数据仓尚未配置 git user.name/email（如需 --auto-commit 请先配置）"
+            ui_warn "数据仓尚未配置 git user.name/email（如需自动提交请先配置或临时指定）"
         fi
     elif [[ "$mode" == "warn" ]]; then
-        ui_ok "Git 提交身份就绪: ${g_name} <${g_email}>"
+        ui_ok "Git 提交身份: ${g_name} <${g_email}> (${g_src:-default})"
     fi
 
     if [[ $AUTO_PUSH -eq 1 || "$mode" == "warn" ]]; then
@@ -1525,7 +1549,18 @@ if [[ $AUTO_COMMIT -eq 1 ]]; then
     echo "[Step 6] 提交数据仓 Git 变更 (以 ${SDK_USER})..."
     ESC_COMMIT_MSG=""
     printf -v ESC_COMMIT_MSG '%q' "$COMMIT_MSG"
-    run_as_sdk_user "cd '$REPO_DIR' && git add -A .gitattributes overlay meta && if git diff --cached --quiet; then echo '数据仓 Git 无新变更，跳过 commit'; else git commit -m ${ESC_COMMIT_MSG}; fi"
+    GIT_COMMIT_PREFIX="git"
+    if [[ -n "$GIT_AUTHOR_NAME_OVERRIDE" ]]; then
+        ESC_ANAME=""
+        printf -v ESC_ANAME '%q' "$GIT_AUTHOR_NAME_OVERRIDE"
+        GIT_COMMIT_PREFIX+=" -c user.name=${ESC_ANAME}"
+    fi
+    if [[ -n "$GIT_AUTHOR_EMAIL_OVERRIDE" ]]; then
+        ESC_AEMAIL=""
+        printf -v ESC_AEMAIL '%q' "$GIT_AUTHOR_EMAIL_OVERRIDE"
+        GIT_COMMIT_PREFIX+=" -c user.email=${ESC_AEMAIL}"
+    fi
+    run_as_sdk_user "cd '$REPO_DIR' && git add -A .gitattributes overlay meta && if git diff --cached --quiet; then echo '数据仓 Git 无新变更，跳过 commit'; else ${GIT_COMMIT_PREFIX} commit -m ${ESC_COMMIT_MSG}; fi"
     if [[ $AUTO_PUSH -eq 1 ]]; then
         run_as_sdk_user "cd '$REPO_DIR' && git push"
     fi
