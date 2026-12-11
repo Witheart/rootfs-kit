@@ -34,6 +34,7 @@ rootfs-kit/
 ├── scripts/
 │   ├── rootfs_tool.py                # 差异提取 (extract)、还原 (apply)、校验 (verify/compare) 核心引擎
 │   ├── lib_ui.sh                     # 命令行图形化面板、进度条、状态徽章与耗时表渲染库
+│   ├── lib_ko.sh                     # 按 Git 分支自动匹配与展开 .ko 内核模块规则库
 │   ├── lib_lock.sh                   # SDK / 开发板 IP / 数据仓三把内核 flock 并发锁库
 │   ├── lib_ssh.sh                    # 免密优先 + 密码自适应认证与 SSH ControlMaster 单连接复用库
 │   ├── extract_diff.sh               # 提取板端/镜像与底座的差异到指定数据仓 (-r)

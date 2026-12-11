@@ -10,6 +10,8 @@ source "${SCRIPT_DIR}/lib_ui.sh"
 source "${SCRIPT_DIR}/lib_lock.sh"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib_ssh.sh"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/lib_ko.sh"
 
 DRY_RUN=0
 for arg in "$@"; do
@@ -214,6 +216,7 @@ ARCHIVE_WARN_COUNT=5
 ARCHIVE_WARN_FREE_GB=50
 KO_SYNC_STRICT=0
 declare -a KO_SYNC_MAP=()
+declare -a KO_SYNC_BRANCH_MAP=()
 
 if [[ -n "$SELECTED_PROFILE" ]]; then
     # shellcheck disable=SC1090
@@ -346,14 +349,15 @@ if [[ -n "$SDK_DIR" ]]; then
     if [[ -n "$SDK_BUILD_KERNEL_CMD" ]]; then
         ask_yn "是否重新编译 Kernel (${C_DIM}${SDK_BUILD_KERNEL_CMD}${C_RESET})？" "N" && DO_KERNEL=1
     fi
-    if [[ ${#KO_SYNC_MAP[@]} -gt 0 ]]; then
-        ui_info "当前 Profile 配置了 ${C_BOLD}${#KO_SYNC_MAP[@]}${C_RESET} 条 .ko 同步规则（支持单文件/目录/通配符/{KVER}）："
-        for km in "${KO_SYNC_MAP[@]}"; do
+    rk_select_ko_rules "${ROOTFS_REPO:-}" "${SDK_KERNEL_GIT_DIR:-}"
+    if [[ ${#RK_ACTIVE_KO_MAP[@]} -gt 0 ]]; then
+        ui_info "按当前 Git 分支匹配到 ${C_BOLD}${#RK_ACTIVE_KO_MAP[@]}${C_RESET} 条 .ko 同步规则（来源: ${RK_KO_RULE_SOURCE}）："
+        for km in "${RK_ACTIVE_KO_MAP[@]}"; do
             printf '    %s•%s %s\n' "$C_CYAN" "$C_RESET" "$km"
         done
         ask_yn "是否检查并同步上述内核 .ko 模块？" "Y" && DO_SYNC_KO=1
     else
-        ui_info "当前 Profile 未配置 KO_SYNC_MAP，自动跳过 .ko 同步。"
+        ui_info "当前分支无需同步 .ko（${RK_KO_RULE_SOURCE}），自动跳过。"
     fi
 fi
 

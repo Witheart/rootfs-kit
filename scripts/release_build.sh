@@ -10,6 +10,8 @@ source "${SCRIPT_DIR}/lib_ui.sh"
 source "${SCRIPT_DIR}/lib_lock.sh"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib_ssh.sh"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/lib_ko.sh"
 
 ENV_ROOTFS_REPO="${ROOTFS_REPO:-}"
 ENV_SDK_PROFILE="${SDK_PROFILE:-}"
@@ -477,64 +479,11 @@ run_as_sdk_user() {
     fi
 }
 
-# Expand flexible KO_SYNC_MAP entries (single file, dir source, glob/**, dir dest /, {KVER}).
-# Outputs TSV lines: "<status>\t<src_full>\t<dst_abs>\t<orig_spec>"
-# status is "OK" or "MISS".
+# Resolve branch-aware KO entries via lib_ko.sh
 resolve_ko_entries() {
     local kver="${1:-unknown}"
-    local mapping src_spec dst_tpl src_full dst_abs f
-    local old_globstar old_nullglob
-    old_globstar="$(shopt -p globstar 2>/dev/null || true)"
-    old_nullglob="$(shopt -p nullglob 2>/dev/null || true)"
-    shopt -s globstar nullglob
-
-    for mapping in "${KO_SYNC_MAP[@]+"${KO_SYNC_MAP[@]}"}"; do
-        [[ -n "$mapping" ]] || continue
-        src_spec="${mapping%%:*}"
-        dst_tpl="${mapping#*:}"
-        dst_tpl="${dst_tpl//\{KVER\}/$kver}"
-
-        if [[ "$src_spec" = /* ]]; then
-            src_full="$src_spec"
-        elif [[ -n "$SDK_DIR" ]]; then
-            src_full="${SDK_DIR}/${src_spec}"
-        else
-            src_full="${PWD}/${src_spec}"
-        fi
-
-        local -a matched=()
-        if [[ "$src_full" == *[\*\?\[]* ]]; then
-            local -a raw_matches=()
-            # shellcheck disable=SC2206
-            raw_matches=( $src_full )
-            for f in "${raw_matches[@]+"${raw_matches[@]}"}"; do
-                [[ -f "$f" ]] && matched+=("$f")
-            done
-        elif [[ -d "$src_full" ]]; then
-            while IFS= read -r f; do
-                [[ -f "$f" ]] && matched+=("$f")
-            done < <(find "$src_full" -type f -name '*.ko' 2>/dev/null | sort)
-        elif [[ -f "$src_full" ]]; then
-            matched+=("$src_full")
-        fi
-
-        if [[ ${#matched[@]} -eq 0 ]]; then
-            printf 'MISS\t%s\t%s\t%s\n' "$src_full" "$dst_tpl" "$src_spec"
-            continue
-        fi
-
-        for f in "${matched[@]}"; do
-            if [[ "$dst_tpl" == */ || ${#matched[@]} -gt 1 ]]; then
-                dst_abs="${dst_tpl%/}/$(basename "$f")"
-            else
-                dst_abs="$dst_tpl"
-            fi
-            printf 'OK\t%s\t%s\t%s\n' "$f" "$dst_abs" "$src_spec"
-        done
-    done
-
-    eval "$old_globstar" 2>/dev/null || true
-    eval "$old_nullglob" 2>/dev/null || true
+    rk_select_ko_rules "$REPO_DIR" "$SDK_KERNEL_GIT_DIR"
+    rk_resolve_ko_entries "$kver"
 }
 
 # Preflight Git identity & remote push reachability before doing heavy build work.
@@ -760,7 +709,8 @@ inspect_environment() {
         echo "现有输出镜像: 尚未生成 ($TARGET_ROOTFS_OUT)"
     fi
 
-    if [[ ${#KO_SYNC_MAP[@]} -gt 0 ]]; then
+    rk_select_ko_rules "$REPO_DIR" "$SDK_KERNEL_GIT_DIR"
+    if [[ ${#RK_ACTIVE_KO_MAP[@]} -gt 0 || "$RK_KO_RULE_SOURCE" == *"NONE"* ]]; then
         local dry_kver="unknown"
         if [[ -n "$SDK_KERNEL_GIT_DIR" && -f "${SDK_KERNEL_GIT_DIR}/include/config/kernel.release" ]]; then
             dry_kver="$(head -n 1 "${SDK_KERNEL_GIT_DIR}/include/config/kernel.release" | tr -d '\r\n')"
@@ -768,8 +718,9 @@ inspect_environment() {
         local -a resolved_ko=()
         while IFS= read -r line; do
             [[ -n "$line" ]] && resolved_ko+=("$line")
-        done < <(resolve_ko_entries "$dry_kver")
-        echo "--- 内核模块校验 (${#KO_SYNC_MAP[@]} 条规则 -> 展开 ${#resolved_ko[@]} 项, KVER=${dry_kver}) ---"
+        done < <(rk_resolve_ko_entries "$dry_kver")
+        echo "--- 内核模块校验 (${#RK_ACTIVE_KO_MAP[@]} 条规则 -> 展开 ${#resolved_ko[@]} 项, KVER=${dry_kver}) ---"
+        echo "  规则来源: ${RK_KO_RULE_SOURCE}"
         local tmp_ko_dir entry st src_full dst_abs src_spec src_sha dst_sha tmp_dump
         tmp_ko_dir="$(mktemp -d /tmp/ko_dryrun.XXXXXX)"
         for entry in "${resolved_ko[@]+"${resolved_ko[@]}"}"; do
@@ -1204,17 +1155,19 @@ append_buildinfo() {
 sync_ko_modules() {
     local root="$1"
     local kver="${2:-unknown}"
+    rk_select_ko_rules "$REPO_DIR" "$SDK_KERNEL_GIT_DIR"
     local -a resolved_ko=()
     while IFS= read -r line; do
         [[ -n "$line" ]] && resolved_ko+=("$line")
-    done < <(resolve_ko_entries "$kver")
+    done < <(rk_resolve_ko_entries "$kver")
 
     if [[ ${#resolved_ko[@]} -eq 0 ]]; then
-        ui_info "KO_SYNC_MAP 为空，跳过内核模块同步。"
+        ui_info "内核模块同步跳过 (${RK_KO_RULE_SOURCE})。"
         return 0
     fi
 
-    echo "正在检查并同步内核模块 (${#KO_SYNC_MAP[@]} 条规则 -> 展开 ${#resolved_ko[@]} 项, KVER=${kver})..."
+    echo "正在检查并同步内核模块 (${#RK_ACTIVE_KO_MAP[@]} 条规则 -> 展开 ${#resolved_ko[@]} 项, KVER=${kver})..."
+    echo "  规则来源: ${RK_KO_RULE_SOURCE}"
     local entry st src_full dst_abs src_spec dst_full src_sha dst_sha missing=0
     for entry in "${resolved_ko[@]}"; do
         IFS=$'\t' read -r st src_full dst_abs src_spec <<< "$entry"

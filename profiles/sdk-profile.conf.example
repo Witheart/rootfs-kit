@@ -36,11 +36,22 @@ SDK_BUILD_UPDATEIMG_CMD="./build.sh updateimg"
 # 可选后置命令（全量包生成后执行）
 SDK_POST_UPDATEIMG_CMD=""
 
-# === 5. 内核模块同步映射（支持 0..N 项，适配不同 SDK 路径与数量）===
-# 支持三种写法（目标路径还支持 {KVER} 占位符，自动替换为探测到的内核版本如 5.10.160+）：
-#   1) 单文件精确映射: "kernel/drivers/.../brcmutil.ko:/root/brcmutil.ko"
-#   2) 目录目标(以 / 结尾): "kernel/drivers/.../8852bs.ko:/vendor/lib/modules/"
-#   3) 通配符批量映射: "kernel/drivers/net/wireless/aic8800/*.ko:/lib/modules/{KVER}/extra/"
+# === 5. 内核模块同步映射（支持按 Git 分支区分，适配同一仓库不同分支使用不同 .ko）===
+# 规则解析优先级（高 -> 低）：
+#   1) 数据仓当前分支自带的 ${ROOTFS_REPO}/ko_sync.conf（切分支自动跟随，每行 `<源>:<目标>` 或 `NONE`，亦支持 `KO_SYNC_MAP=(...)`）
+#   2) 下方 KO_SYNC_BRANCH_MAP（按分支名通配符匹配；不写前缀默认匹配 SDK Kernel 分支，也可写 `kernel:<模式>` 或 `repo:<模式>`）
+#   3) 下方 KO_SYNC_MAP（未命中任何分支规则时的默认回退）
+# 每条映射支持：单文件精确映射、目标目录（以 / 结尾）、源目录/通配符（*.ko、**/*.ko）、以及 {KVER} 内核版本占位符。
+KO_SYNC_BRANCH_MAP=(
+    # "kernel:branch-brcm* => kernel/drivers/net/wireless/broadcom/brcm80211/brcmutil/brcmutil.ko:/root/brcmutil.ko"
+    # "kernel:branch-brcm* => kernel/drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko:/root/brcmfmac.ko"
+    # "kernel:branch-aic*  => kernel/drivers/net/wireless/aic8800/*.ko:/vendor/lib/modules/"
+    # "kernel:branch-rtl*  => kernel/drivers/net/wireless/rtl8852bs/8852bs.ko:/lib/modules/{KVER}/extra/"
+    # "repo:client-special => kernel/drivers/net/wireless/custom/*.ko:/root/"
+    # "kernel:*no-wifi*    => NONE"
+)
+
+# 默认回退映射（当数据仓无 ko_sync.conf 且 KO_SYNC_BRANCH_MAP 未命中当前分支时生效）
 KO_SYNC_MAP=(
     # "kernel/drivers/net/wireless/broadcom/brcm80211/brcmutil/brcmutil.ko:/root/brcmutil.ko"
     # "kernel/drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko:/root/brcmfmac.ko"

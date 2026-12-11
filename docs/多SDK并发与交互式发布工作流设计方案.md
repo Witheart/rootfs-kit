@@ -248,14 +248,13 @@ flowchart TD
   - 若开启发布归档，额外复制到 `${RELEASE_OUT_DIR}/${PROFILE_SAFE}/${RUN_STAMP}/build.log`。
 - 每个阶段自动记录起止时间戳（`backup` / `uboot` / `kernel` / `board_sync` / `ko_sync` / `extract_diff` / `pack_rootfs` / `git_commit` / `firmware` / `updateimg` / `archive`），构建结束时输出对齐的分阶段耗时统计表。
 
-### 8.4 多平台可变 `.ko` 路径与数量适配
+### 8.4 多平台、多 Git 分支可变 `.ko` 路径与数量适配 (`scripts/lib_ko.sh`)
 
-- 不同芯片/SDK 的驱动源码路径、目标路径与 `.ko` 数量差异极大（0 个、2 个、或一整个目录十几个模块）。`KO_SYNC_MAP` 升级为统一解析器 `resolve_ko_entries()`，支持：
-  1. **单文件映射**：`kernel/.../brcmutil.ko:/root/brcmutil.ko`（兼容既有配置）；
-  2. **目录目标**（以 `/` 结尾）：`kernel/.../8852bs.ko:/vendor/lib/modules/`（自动保留源文件名）；
-  3. **通配符批量映射**：`kernel/drivers/net/wireless/aic8800/*.ko:/vendor/lib/modules/` 或 `**/*.ko`（自动展开任意数量的 `.ko`）；
-  4. **内核版本占位符 `{KVER}`**：目标路径支持 `/lib/modules/{KVER}/extra/`，自动替换为探测到的 `KERNEL_VERSION`。
-- `KO_SYNC_STRICT=0`（默认）缺失时告警继续，`KO_SYNC_STRICT=1` 缺失时立即报错拦截。
+- 同一份 SDK / 数据仓在不同 Git 分支上可能使用完全不同的无线芯片与 `.ko` 数量/路径。`lib_ko.sh` 采用**三层按分支解析优先级**：
+  1. **最高优先级（跟随数据仓分支）**：数据仓当前分支根目录下的 `ko_sync.conf`（每行 `<源>:<目标>` 或 `NONE`，亦兼容 `KO_SYNC_MAP=(...)`），切换数据仓分支时自动切换 `.ko` 规则，无需修改 Profile；
+  2. **次优先级（Profile 按分支匹配）**：`KO_SYNC_BRANCH_MAP`（格式 `"<分支模式> => <源>:<目标 | NONE>"`，支持 `kernel:<glob>`、`repo:<glob>` 或无前缀默认匹配 SDK Kernel 分支；命中 `NONE` 则显式跳过）；
+  3. **兜底优先级**：Profile 默认 `KO_SYNC_MAP`（未命中任何分支规则时回退，完全兼容旧配置）。
+- 单条规则同时支持：单文件映射、目录目标（`/` 结尾）、源目录/通配符（`*.ko`、`**/*.ko`）、`{KVER}` 内核版本占位符，以及 `KO_SYNC_STRICT=0|1` 控制缺失告警或阻断。
 
 ### 8.5 命令行图形化交互界面 (`scripts/lib_ui.sh`)
 
