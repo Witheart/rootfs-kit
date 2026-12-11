@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Multi-user PBKDF2 authentication, session store, and audit logging for rootfs-kit Web UI."""
+
+import hashlib
+import hmac
+import json
+import os
+import pwd
+import secrets
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+PBKDF2_ITERATIONS = 200000
+SESSION_TTL_SECONDS = 24 * 3600
+
+
+def now_iso() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def chown_to_invoker(path: Path) -> None:
+    """When running under sudo, keep local data files owned by SUDO_USER instead of root."""
+    if os.geteuid() != 0:
+        return
+    sudo_user = os.environ.get("SUDO_USER", "").strip()
+    if not sudo_user or sudo_user == "root":
+        return
+    try:
+        pw = pwd.getpwnam(sudo_user)
+        os.chown(str(path), pw.pw_uid, pw.pw_gid)
+    except Exception:
+        pass
+
+
+def hash_password(password: str, salt_hex: Optional[str] = None, iterations: int = PBKDF2_ITERATIONS) -> Tuple[str, str, int]:
+    if not salt_hex:
+        salt_hex = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        bytes.fromhex(salt_hex),
+        iterations,
+    )
+    return salt_hex, dk.hex(), iterations
+
+
+def verify_password(password: str, salt_hex: str, expected_hex: str, iterations: int = PBKDF2_ITERATIONS) -> bool:
+    try:
+        dk = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            bytes.fromhex(salt_hex),
+            int(iterations),
+        )
+        return hmac.compare_digest(dk.hex(), expected_hex)
+    except Exception:
+        return False
+
+
+def sanitize_user_public(rec: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "username": rec.get("username", ""),
+        "display_name": rec.get("display_name") or rec.get("username", ""),
+        "role": rec.get("role", "operator"),
+        "git_name": rec.get("git_name", ""),
+        "git_email": rec.get("git_email", ""),
+        "created_at": rec.get("created_at", ""),
+        "updated_at": rec.get("updated_at", ""),
+    }
+
+
+class AuditLogger:
+    def __init__(self, audit_file: Path) -> None:
+        self.audit_file = audit_file
+        self._lock = threading.Lock()
+        self.audit_file.parent.mkdir(parents=True, exist_ok=True)
+        chown_to_invoker(self.audit_file.parent)
+
+    def log(
+        self,
+        username: str,
+        role: str,
+        ip: str,
+        action: str,
+        detail: Optional[Dict[str, Any]] = None,
+        ok: bool = True,
+    ) -> None:
+        entry = {
+            "ts": now_iso(),
+            "username": username,
+            "role": role,
+            "ip": ip,
+            "action": action,
+            "ok": bool(ok),
+            "detail": detail or {},
+        }
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        with self._lock:
+            self.audit_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.audit_file, "a", encoding="utf-8") as fh:
+                fh.write(line)
+            try:
+                os.chmod(str(self.audit_file), 0o640)
+            except Exception:
+                pass
+            chown_to_invoker(self.audit_file)
+
+    def list_recent(self, limit: int = 100, username_filter: Optional[str] = None) -> List[Dict[str, Any]]:
+        if not self.audit_file.is_file():
+            return []
+        items: List[Dict[str, Any]] = []
+        with self._lock:
+            try:
+                with open(self.audit_file, "r", encoding="utf-8") as fh:
+                    lines = fh.readlines()
+            except Exception:
+                return []
+        for raw in reversed(lines):
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                rec = json.loads(raw)
+            except Exception:
+                continue
+            if username_filter and rec.get("username") != username_filter:
+                continue
+            items.append(rec)
+            if len(items) >= limit:
+                break
+        return items
+
+
+class AuthManager:
+    def __init__(self, users_file: Path) -> None:
+        self.users_file = users_file
+        self._lock = threading.Lock()
+        self._sessions: Dict[str, Dict[str, Any]] = {}
+        self._users: Dict[str, Dict[str, Any]] = {}
+        self.reload()
+
+    def reload(self) -> None:
+        with self._lock:
+            if not self.users_file.is_file():
+                self._users = {}
+                return
+            try:
+                with open(self.users_file, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                users = data.get("users", {}) if isinstance(data, dict) else {}
+                if isinstance(users, dict):
+                    self._users = users
+                else:
+                    self._users = {}
+            except Exception:
+                self._users = {}
+
+    def _save_locked(self) -> None:
+        self.users_file.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"version": 1, "users": self._users}
+        tmp_path = self.users_file.with_suffix(".json.tmp")
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        os.chmod(str(tmp_path), 0o600)
+        os.replace(str(tmp_path), str(self.users_file))
+        os.chmod(str(self.users_file), 0o600)
+        chown_to_invoker(self.users_file)
+
+    def has_users(self) -> bool:
+        with self._lock:
+            return len(self._users) > 0
+
+    def list_users(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            return [sanitize_user_public(self._users[k]) for k in sorted(self._users.keys())]
+
+    def get_user(self, username: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            rec = self._users.get(username)
+            return sanitize_user_public(rec) if rec else None
+
+    def upsert_user(
+        self,
+        username: str,
+        password: Optional[str] = None,
+        role: str = "operator",
+        display_name: Optional[str] = None,
+        git_name: Optional[str] = None,
+        git_email: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        username = (username or "").strip()
+        if not username or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in username):
+            raise ValueError("用户名仅允许字母、数字、点、下划线和连字符")
+        if role not in ("admin", "operator"):
+            raise ValueError("角色必须为 admin 或 operator")
+
+        with self._lock:
+            existing = self._users.get(username)
+            if existing is None and not password:
+                raise ValueError("新建用户必须设置密码")
+            if password is not None and len(password) < 4:
+                raise ValueError("密码长度至少为 4 位")
+
+            now = now_iso()
+            if existing is None:
+                salt, pwhash, iters = hash_password(password or "")
+                rec = {
+                    "username": username,
+                    "display_name": (display_name or username).strip(),
+                    "role": role,
+                    "git_name": (git_name or "").strip(),
+                    "git_email": (git_email or "").strip(),
+                    "salt": salt,
+                    "password_hash": pwhash,
+                    "iterations": iters,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            else:
+                rec = dict(existing)
+                rec["role"] = role
+                if display_name is not None:
+                    rec["display_name"] = display_name.strip() or username
+                if git_name is not None:
+                    rec["git_name"] = git_name.strip()
+                if git_email is not None:
+                    rec["git_email"] = git_email.strip()
+                if password:
+                    salt, pwhash, iters = hash_password(password)
+                    rec["salt"] = salt
+                    rec["password_hash"] = pwhash
+                    rec["iterations"] = iters
+                rec["updated_at"] = now
+
+            self._users[username] = rec
+            self._save_locked()
+            return sanitize_user_public(rec)
+
+    def delete_user(self, username: str) -> None:
+        with self._lock:
+            if username not in self._users:
+                raise KeyError("用户不存在")
+            admins = [u for u, r in self._users.items() if r.get("role") == "admin"]
+            if self._users[username].get("role") == "admin" and len(admins) <= 1:
+                raise ValueError("至少需要保留一个管理员账号，不能删除最后一个 admin")
+            del self._users[username]
+            # Invalidate sessions belonging to deleted user
+            stale = [tok for tok, s in self._sessions.items() if s.get("username") == username]
+            for tok in stale:
+                del self._sessions[tok]
+            self._save_locked()
+
+    def authenticate(self, username: str, password: str) -> Optional[Tuple[str, Dict[str, Any]]]:
+        username = (username or "").strip()
+        with self._lock:
+            rec = self._users.get(username)
+            if not rec:
+                return None
+            if not verify_password(password or "", rec.get("salt", ""), rec.get("password_hash", ""), rec.get("iterations", PBKDF2_ITERATIONS)):
+                return None
+            token = secrets.token_urlsafe(32)
+            now = time.time()
+            self._sessions[token] = {
+                "username": username,
+                "created_at": now,
+                "last_seen": now,
+            }
+            self._prune_sessions_locked(now)
+            return token, sanitize_user_public(rec)
+
+    def validate_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
+        if not token:
+            return None
+        now = time.time()
+        with self._lock:
+            sess = self._sessions.get(token)
+            if not sess:
+                return None
+            if now - sess["last_seen"] > SESSION_TTL_SECONDS:
+                del self._sessions[token]
+                return None
+            rec = self._users.get(sess["username"])
+            if not rec:
+                del self._sessions[token]
+                return None
+            sess["last_seen"] = now
+            return sanitize_user_public(rec)
+
+    def logout(self, token: Optional[str]) -> None:
+        if not token:
+            return
+        with self._lock:
+            self._sessions.pop(token, None)
+
+    def _prune_sessions_locked(self, now: float) -> None:
+        expired = [tok for tok, s in self._sessions.items() if now - s["last_seen"] > SESSION_TTL_SECONDS]
+        for tok in expired:
+            del self._sessions[tok]

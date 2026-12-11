@@ -1,0 +1,780 @@
+#!/usr/bin/env python3
+"""Concurrent PTY job runner with structured interactive prompt bridging and SSE broadcasting."""
+
+import errno
+import json
+import os
+import pty
+import queue
+import select
+import shlex
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .auth import chown_to_invoker, now_iso
+from .inspector import Inspector, chown_to_user
+
+EVENT_MARKER = "@@RK_EVENT@@"
+
+STAGE_LABELS = {
+    "init": "初始化与预检",
+    "backup_existing": "备份现网镜像",
+    "sdk_pre_build": "SDK 预置钩子",
+    "build_uboot": "编译 U-Boot",
+    "build_kernel": "编译 Kernel",
+    "rsync_board": "直拉板端根文件系统",
+    "import_img": "导入本地镜像",
+    "apply_git": "Git 分支还原根文件系统",
+    "check_sensitive": "敏感残留检查",
+    "sync_ko": "同步内核模块 (.ko)",
+    "extract_diff": "提取根文件系统差异",
+    "pack_rootfs": "打包 rootfs.ext4",
+    "git_commit": "Git 提交与推送",
+    "sdk_firmware": "SDK firmware",
+    "sdk_updateimg": "生成全量 update.img",
+    "sdk_post_updateimg": "SDK 后置钩子",
+    "archive": "发布归档与校验",
+    "done": "已完成",
+}
+
+
+class Job:
+    def __init__(
+        self,
+        job_id: str,
+        profile_id: str,
+        profile_name: str,
+        mode: str,
+        dry_run: bool,
+        operator: str,
+        operator_display: str,
+        git_author: str,
+        board_host: str,
+        commit_msg: str,
+        cmd_display: str,
+        log_path: Path,
+    ) -> None:
+        self.id = job_id
+        self.profile_id = profile_id
+        self.profile_name = profile_name
+        self.mode = mode
+        self.dry_run = dry_run
+        self.operator = operator
+        self.operator_display = operator_display
+        self.git_author = git_author
+        self.board_host = board_host
+        self.commit_msg = commit_msg
+        self.cmd_display = cmd_display
+        self.log_path = log_path
+
+        self.status = "running"  # running | waiting_input | succeeded | failed | cancelled
+        self.stage = "init"
+        self.stages_history: List[Dict[str, str]] = [{"stage": "init", "label": STAGE_LABELS["init"], "ts": now_iso()}]
+        self.created_at = now_iso()
+        self.ended_at = ""
+        self.exit_code: Optional[int] = None
+        self.pending_prompt: Optional[Dict[str, Any]] = None
+        self.archive_info: Optional[Dict[str, Any]] = None
+        self.cancel_requested = False
+
+        self._lock = threading.Lock()
+        self._log_chunks: List[str] = []
+        self._log_size = 0
+        self._subscribers: List["queue.Queue[Dict[str, Any]]"] = []
+        self._master_fd: Optional[int] = None
+        self._proc: Optional[subprocess.Popen] = None
+        self._pgid: Optional[int] = None
+
+    def to_summary(self) -> Dict[str, Any]:
+        with self._lock:
+            return {
+                "id": self.id,
+                "profile_id": self.profile_id,
+                "profile_name": self.profile_name,
+                "mode": self.mode,
+                "dry_run": self.dry_run,
+                "operator": self.operator,
+                "operator_display": self.operator_display,
+                "git_author": self.git_author,
+                "board_host": self.board_host,
+                "commit_msg": self.commit_msg,
+                "cmd_display": self.cmd_display,
+                "status": self.status,
+                "stage": self.stage,
+                "stage_label": STAGE_LABELS.get(self.stage, self.stage),
+                "stages_history": list(self.stages_history),
+                "created_at": self.created_at,
+                "ended_at": self.ended_at,
+                "exit_code": self.exit_code,
+                "pending_prompt": self.pending_prompt,
+                "archive_info": self.archive_info,
+                "has_log": self.log_path.is_file() or bool(self._log_chunks),
+            }
+
+    def get_log_text(self) -> str:
+        with self._lock:
+            if self._log_chunks:
+                return "".join(self._log_chunks)
+        if self.log_path.is_file():
+            try:
+                return self.log_path.read_text(encoding="utf-8", errors="replace")
+            except Exception:
+                return ""
+        return ""
+
+    def subscribe(self) -> Tuple["queue.Queue[Dict[str, Any]]", Dict[str, Any], str]:
+        q: "queue.Queue[Dict[str, Any]]" = queue.Queue(maxsize=2048)
+        with self._lock:
+            snap = {
+                "id": self.id,
+                "profile_id": self.profile_id,
+                "profile_name": self.profile_name,
+                "mode": self.mode,
+                "dry_run": self.dry_run,
+                "operator": self.operator,
+                "operator_display": self.operator_display,
+                "git_author": self.git_author,
+                "board_host": self.board_host,
+                "commit_msg": self.commit_msg,
+                "cmd_display": self.cmd_display,
+                "status": self.status,
+                "stage": self.stage,
+                "stage_label": STAGE_LABELS.get(self.stage, self.stage),
+                "stages_history": list(self.stages_history),
+                "created_at": self.created_at,
+                "ended_at": self.ended_at,
+                "exit_code": self.exit_code,
+                "pending_prompt": self.pending_prompt,
+                "archive_info": self.archive_info,
+            }
+            if self._log_chunks:
+                log_text = "".join(self._log_chunks)
+            elif self.log_path.is_file():
+                try:
+                    log_text = self.log_path.read_text(encoding="utf-8", errors="replace")
+                except Exception:
+                    log_text = ""
+            else:
+                log_text = ""
+            self._subscribers.append(q)
+        return q, snap, log_text
+
+    def unsubscribe(self, q: "queue.Queue[Dict[str, Any]]") -> None:
+        with self._lock:
+            try:
+                self._subscribers.remove(q)
+            except ValueError:
+                pass
+
+    def _broadcast_locked(self, evt: Dict[str, Any]) -> None:
+        dead = []
+        for q in self._subscribers:
+            try:
+                q.put_nowait(evt)
+            except queue.Full:
+                dead.append(q)
+        for q in dead:
+            try:
+                self._subscribers.remove(q)
+            except ValueError:
+                pass
+
+    def append_log(self, text: str, log_fh: Any) -> None:
+        if not text:
+            return
+        try:
+            log_fh.write(text)
+            log_fh.flush()
+        except Exception:
+            pass
+        with self._lock:
+            self._log_chunks.append(text)
+            self._log_size += len(text)
+            # Keep last ~2MB in RAM; full log is always on disk
+            while self._log_size > 2 * 1024 * 1024 and len(self._log_chunks) > 1:
+                dropped = self._log_chunks.pop(0)
+                self._log_size -= len(dropped)
+            self._broadcast_locked({"event": "log", "data": {"text": text}})
+
+    def handle_structured_event(self, payload: Dict[str, Any]) -> None:
+        etype = payload.get("type")
+        with self._lock:
+            if etype == "stage":
+                st = str(payload.get("stage", "")).strip()
+                if st:
+                    self.stage = st
+                    entry = {"stage": st, "label": STAGE_LABELS.get(st, st), "ts": now_iso()}
+                    if not self.stages_history or self.stages_history[-1]["stage"] != st:
+                        self.stages_history.append(entry)
+                    self._broadcast_locked({
+                        "event": "stage",
+                        "data": {
+                            "stage": st,
+                            "stage_label": STAGE_LABELS.get(st, st),
+                            "stages_history": list(self.stages_history),
+                        },
+                    })
+            elif etype == "prompt":
+                self.status = "waiting_input"
+                self.pending_prompt = {
+                    "kind": payload.get("kind", "generic"),
+                    "title": payload.get("title", "需要确认操作"),
+                    "detail": payload.get("detail", ""),
+                    "options": payload.get("options", []),
+                    "ts": now_iso(),
+                }
+                self._broadcast_locked({
+                    "event": "prompt",
+                    "data": {
+                        "status": self.status,
+                        "pending_prompt": self.pending_prompt,
+                    },
+                })
+            elif etype == "archive":
+                self.archive_info = {
+                    "dir": payload.get("dir", ""),
+                    "profile": payload.get("profile", ""),
+                    "stamp": payload.get("stamp", ""),
+                }
+                self._broadcast_locked({"event": "archive", "data": self.archive_info})
+
+    def send_input(self, value: str, operator: str) -> None:
+        with self._lock:
+            if self.status != "waiting_input" or self._master_fd is None:
+                raise RuntimeError("当前任务不在等待交互输入状态")
+            prompt = self.pending_prompt or {}
+            valid_vals = {str(o.get("value")) for o in prompt.get("options", []) if "value" in o}
+            if valid_vals and value not in valid_vals:
+                raise ValueError(f"无效选项: {value}")
+            fd = self._master_fd
+            self.pending_prompt = None
+            self.status = "running"
+            self._broadcast_locked({
+                "event": "prompt_resolved",
+                "data": {"status": self.status, "value": value, "operator": operator},
+            })
+        os.write(fd, (value + "\n").encode("utf-8"))
+
+    def request_cancel(self) -> None:
+        with self._lock:
+            if self.status not in ("running", "waiting_input"):
+                raise RuntimeError("任务已结束，无需中止")
+            self.cancel_requested = True
+            self.pending_prompt = None
+            pgid = self._pgid
+            proc = self._proc
+        if pgid is not None:
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                pass
+        elif proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+        def _force_kill_later() -> None:
+            time.sleep(8)
+            if proc is not None and proc.poll() is None:
+                if pgid is not None:
+                    try:
+                        os.killpg(pgid, signal.SIGKILL)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+        threading.Thread(target=_force_kill_later, daemon=True).start()
+
+    def finish(self, rc: int) -> None:
+        with self._lock:
+            self.exit_code = rc
+            self.ended_at = now_iso()
+            self.pending_prompt = None
+            if self.cancel_requested:
+                self.status = "cancelled"
+            elif rc == 0:
+                self.status = "succeeded"
+                self.stage = "done"
+            else:
+                self.status = "failed"
+            self._master_fd = None
+            self._broadcast_locked({
+                "event": "done",
+                "data": {
+                    "status": self.status,
+                    "stage": self.stage,
+                    "stage_label": STAGE_LABELS.get(self.stage, self.stage),
+                    "exit_code": self.exit_code,
+                    "ended_at": self.ended_at,
+                    "archive_info": self.archive_info,
+                },
+            })
+
+
+class JobManager:
+    def __init__(self, tool_dir: Path, data_dir: Path, inspector: Inspector) -> None:
+        self.tool_dir = tool_dir
+        self.data_dir = data_dir
+        self.logs_dir = data_dir / "logs"
+        self.history_file = data_dir / "jobs.jsonl"
+        self.inspector = inspector
+
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+        chown_to_invoker(self.data_dir)
+        chown_to_invoker(self.logs_dir)
+
+        self._lock = threading.Lock()
+        self._jobs: Dict[str, Job] = {}
+        self._history_order: List[str] = []
+        self._load_history()
+
+    def _load_history(self) -> None:
+        if not self.history_file.is_file():
+            return
+        try:
+            records: Dict[str, Dict[str, Any]] = {}
+            order: List[str] = []
+            with open(self.history_file, "r", encoding="utf-8") as fh:
+                for raw in fh:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    try:
+                        rec = json.loads(raw)
+                        jid = rec.get("id")
+                        if not jid:
+                            continue
+                        if jid not in records:
+                            order.append(jid)
+                        records[jid] = rec
+                    except Exception:
+                        continue
+            # Keep latest 100 history jobs in memory
+            for jid in order[-100:]:
+                rec = records[jid]
+                log_path = self.logs_dir / f"{jid}.log"
+                job = Job(
+                    job_id=jid,
+                    profile_id=rec.get("profile_id", ""),
+                    profile_name=rec.get("profile_name", ""),
+                    mode=rec.get("mode", ""),
+                    dry_run=bool(rec.get("dry_run", False)),
+                    operator=rec.get("operator", ""),
+                    operator_display=rec.get("operator_display", rec.get("operator", "")),
+                    git_author=rec.get("git_author", ""),
+                    board_host=rec.get("board_host", ""),
+                    commit_msg=rec.get("commit_msg", ""),
+                    cmd_display=rec.get("cmd_display", ""),
+                    log_path=log_path,
+                )
+                job.status = rec.get("status", "failed")
+                if job.status in ("running", "waiting_input"):
+                    job.status = "cancelled"
+                job.stage = rec.get("stage", "done")
+                job.stages_history = rec.get("stages_history", [])
+                job.created_at = rec.get("created_at", "")
+                job.ended_at = rec.get("ended_at", "")
+                job.exit_code = rec.get("exit_code")
+                job.archive_info = rec.get("archive_info")
+                self._jobs[jid] = job
+                self._history_order.append(jid)
+        except Exception:
+            pass
+
+    def _persist_job(self, job: Job) -> None:
+        summary = job.to_summary()
+        summary.pop("pending_prompt", None)
+        line = json.dumps(summary, ensure_ascii=False) + "\n"
+        with self._lock:
+            with open(self.history_file, "a", encoding="utf-8") as fh:
+                fh.write(line)
+            chown_to_invoker(self.history_file)
+
+    def list_jobs(self, limit: int = 50) -> List[Dict[str, Any]]:
+        with self._lock:
+            ids = list(reversed(self._history_order))[:limit]
+            jobs = [self._jobs[i] for i in ids if i in self._jobs]
+        return [j.to_summary() for j in jobs]
+
+    def get_job(self, job_id: str) -> Optional[Job]:
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def create_and_start_job(self, params: Dict[str, Any], user: Dict[str, Any]) -> Job:
+        profile_id = str(params.get("profile_id") or "").strip()
+        if not profile_id:
+            raise ValueError("必须选择 SDK Profile")
+        prof = self.inspector.get_profile(profile_id)
+
+        mode = str(params.get("mode") or "board").strip()
+        if mode not in ("board", "board-img", "from-git"):
+            raise ValueError("模式必须为 board / board-img / from-git")
+
+        dry_run = bool(params.get("dry_run", False))
+        if not dry_run and os.geteuid() != 0:
+            raise PermissionError("正式构建需要 root 权限，请使用 sudo -E ./scripts/web_start.sh 启动 Web 服务（当前非 root 仅支持 --dry-run 预检）。")
+
+        commit_msg = str(params.get("commit_msg") or "").strip()
+        if not commit_msg:
+            raise ValueError("版本说明 (commit_msg) 为必填项，将写入 /etc/buildinfo 与 Git 提交信息")
+
+        board_host = str(params.get("board_host") or "").strip()
+        board_password = str(params.get("board_password") or "")
+        board_img = str(params.get("board_img") or "").strip()
+        output_path = str(params.get("output_path") or "").strip()
+
+        if mode == "board":
+            if not board_host:
+                raise ValueError("板子直拉模式必须填写开发板 SSH 地址 (如 root@192.168.x.x)")
+        elif mode == "board-img":
+            if not board_img:
+                raise ValueError("本地镜像输入模式必须填写镜像/目录路径")
+        elif mode == "from-git":
+            if not prof.get("ROOTFS_REPO"):
+                raise ValueError("该 Profile 未配置 ROOTFS_REPO，无法使用 Git 无板反向还原模式")
+
+        build_uboot = bool(params.get("build_uboot", False))
+        build_kernel = bool(params.get("build_kernel", False))
+        sync_ko = bool(params.get("sync_ko", False))
+        force_no_ko = bool(params.get("force_no_ko", False))
+        skip_firmware = bool(params.get("skip_firmware", False))
+        skip_updateimg = bool(params.get("skip_updateimg", False))
+        no_extract = bool(params.get("no_extract", False))
+        no_commit = bool(params.get("no_commit", False))
+        fast_extract = bool(params.get("fast_extract", False))
+        auto_push = bool(params.get("auto_push", False))
+        backup_existing = bool(params.get("backup_existing", True))
+        archive_update = params.get("archive_update", True)
+        archive_rootfs = bool(params.get("archive_rootfs", False))
+        nm_policy = str(params.get("nm_policy") or "ask").strip()
+        trash_policy = str(params.get("trash_policy") or "ask").strip()
+
+        if nm_policy not in ("ask", "keep", "clean"):
+            raise ValueError("nm_policy 必须为 ask / keep / clean")
+        if trash_policy not in ("ask", "keep", "clean"):
+            raise ValueError("trash_policy 必须为 ask / keep / clean")
+
+        # Validate KO rules when sync_ko is enabled (unless force_no_ko confirmed)
+        if sync_ko and not force_no_ko:
+            ko_info = self.inspector.preview_ko_rules(profile_id)
+            if ko_info.get("rule_count", 0) == 0 and not ko_info.get("explicit_none", False):
+                raise ValueError("当前分支未匹配到任何 .ko 同步规则！请在配置中补充规则，或勾选“确认无 .ko 模块并继续”。")
+
+        # Validate Git extraction & author rules
+        has_repo = bool(prof.get("ROOTFS_REPO") and os.path.isdir(prof["ROOTFS_REPO"]))
+        will_extract = (mode != "from-git") and (not no_extract)
+        will_commit = will_extract and (not no_commit)
+
+        if will_extract and not has_repo:
+            raise ValueError("当前 Profile 未配置有效的 ROOTFS_REPO，默认开启差异提取无法继续！请先配置数据仓，或显式勾选“强制跳过差异提取”。")
+
+        git_author_name = str(params.get("git_author_name") or "").strip()
+        git_author_email = str(params.get("git_author_email") or "").strip()
+        git_push_user = str(params.get("git_push_user") or "").strip()
+        git_push_password = str(params.get("git_push_password") or "")
+
+        git_author_display = ""
+        if will_commit and has_repo:
+            if not git_author_name or not git_author_email:
+                # Check strictly --local repo config (never fallback to ~/.gitconfig)
+                repo_git = self.inspector.get_profile_detail(profile_id)["repo_git"]
+                eff_name = git_author_name or repo_git.get("local_user_name", "")
+                eff_email = git_author_email or repo_git.get("local_user_email", "")
+                if not eff_name or not eff_email:
+                    raise ValueError("Git 提交人姓名或邮箱为空（且仓库本地 .git/config 未配置，已禁止回退 ~/.gitconfig），请填写提交人信息后再提交。")
+                git_author_display = f"{eff_name} <{eff_email}>"
+            else:
+                git_author_display = f"{git_author_name} <{git_author_email}>"
+
+        # Prepare ephemeral secret files (0700 private dir, cleaned on exit)
+        secret_dir = Path(tempfile.mkdtemp(prefix="rk_web_sec_", dir="/tmp"))
+        os.chmod(str(secret_dir), 0o700)
+
+        pass_file_path: Optional[Path] = None
+        askpass_path: Optional[Path] = None
+
+        try:
+            if mode == "board" and board_password:
+                pass_file_path = secret_dir / "board.pass"
+                pass_file_path.write_text(board_password + "\n", encoding="utf-8")
+                os.chmod(str(pass_file_path), 0o600)
+
+            if auto_push and git_push_password:
+                # Allow SDK_USER to execute askpass inside secret_dir
+                os.chmod(str(secret_dir), 0o711)
+                askpass_path = secret_dir / "git_askpass.sh"
+                # Safe single-quoted shell script returning username/password by prompt
+                u_q = shlex.quote(git_push_user)
+                p_q = shlex.quote(git_push_password)
+                askpass_script = (
+                    "#!/bin/bash\n"
+                    "case \"$1\" in\n"
+                    f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
+                    f"  *) printf '%s\\n' {p_q} ;;\n"
+                    "esac\n"
+                )
+                askpass_path.write_text(askpass_script, encoding="utf-8")
+                os.chmod(str(askpass_path), 0o700)
+                chown_to_user(askpass_path, prof["SDK_USER"])
+        except Exception:
+            shutil.rmtree(str(secret_dir), ignore_errors=True)
+            raise
+
+        # Build argv for scripts/release_build.sh
+        script_path = str(self.tool_dir / "scripts" / "release_build.sh")
+        argv: List[str] = ["bash", script_path, "-p", prof["file_path"]]
+        display_argv: List[str] = ["./scripts/release_build.sh", "-p", f"profiles/{prof['file_name']}"]
+
+        def _add(*args: str, mask_display: Optional[List[str]] = None) -> None:
+            argv.extend(args)
+            if mask_display is not None:
+                display_argv.extend(mask_display)
+            else:
+                display_argv.extend(args)
+
+        if mode == "board":
+            _add("--board", board_host)
+            if pass_file_path:
+                _add("--board-pass-file", str(pass_file_path), mask_display=["--board-pass-file", "<ephemeral-secret>"])
+        elif mode == "board-img":
+            _add("--board-img", board_img)
+        elif mode == "from-git":
+            _add("--from-git")
+
+        if output_path:
+            _add("-o", output_path)
+
+        if prof.get("SDK_DIR"):
+            if build_uboot:
+                _add("--build-uboot")
+            if build_kernel:
+                _add("--build-kernel")
+            if sync_ko:
+                _add("--sync-ko")
+            if skip_firmware:
+                _add("--skip-firmware")
+            if skip_updateimg:
+                _add("--skip-updateimg")
+
+        if mode != "from-git":
+            if no_extract:
+                _add("--no-extract")
+            else:
+                if fast_extract:
+                    _add("--fast-extract")
+                if no_commit:
+                    _add("--no-commit")
+                else:
+                    if auto_push:
+                        _add("--auto-push")
+                    if git_author_name:
+                        _add("--git-author-name", git_author_name)
+                    if git_author_email:
+                        _add("--git-author-email", git_author_email)
+
+            _add("--nm-policy", nm_policy)
+            _add("--trash-policy", trash_policy)
+
+        if backup_existing:
+            _add("--backup-existing")
+        if archive_update:
+            _add("--archive")
+        else:
+            _add("--no-archive")
+        if archive_rootfs:
+            _add("--archive-rootfs")
+
+        _add("-m", commit_msg)
+
+        if dry_run:
+            _add("--dry-run")
+
+        cmd_display = " ".join(shlex.quote(x) for x in display_argv)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        job_id = f"{stamp}_{uuid.uuid4().hex[:6]}"
+        log_path = self.logs_dir / f"{job_id}.log"
+
+        job = Job(
+            job_id=job_id,
+            profile_id=profile_id,
+            profile_name=prof["PROFILE_NAME"],
+            mode=mode,
+            dry_run=dry_run,
+            operator=user["username"],
+            operator_display=user.get("display_name") or user["username"],
+            git_author=git_author_display,
+            board_host=board_host,
+            commit_msg=commit_msg,
+            cmd_display=cmd_display,
+            log_path=log_path,
+        )
+
+        with self._lock:
+            self._jobs[job_id] = job
+            self._history_order.append(job_id)
+        self._persist_job(job)
+
+        env = dict(os.environ)
+        env["ROOTFS_KIT_WEB_EVENTS"] = "1"
+        env["TERM"] = "xterm-256color"
+        if askpass_path:
+            env["ROOTFS_KIT_GIT_ASKPASS"] = str(askpass_path)
+
+        t = threading.Thread(
+            target=self._run_job_thread,
+            args=(job, argv, env, secret_dir),
+            daemon=True,
+        )
+        t.start()
+        return job
+
+    def _run_job_thread(self, job: Job, argv: List[str], env: Dict[str, str], secret_dir: Path) -> None:
+        master_fd, slave_fd = pty.openpty()
+        rc = -1
+        try:
+            with open(job.log_path, "w", encoding="utf-8", errors="replace") as log_fh:
+                header = (
+                    f"\x1b[36m[Web 任务 #{job.id}]\x1b[0m 操作人: {job.operator_display} ({job.operator})\n"
+                    f"\x1b[36m[执行命令]\x1b[0m {job.cmd_display}\n"
+                    f"------------------------------------------------------------\n"
+                )
+                job.append_log(header, log_fh)
+
+                proc = subprocess.Popen(
+                    argv,
+                    cwd=str(self.tool_dir),
+                    env=env,
+                    stdin=slave_fd,
+                    stdout=slave_fd,
+                    stderr=slave_fd,
+                    preexec_fn=os.setsid,
+                    close_fds=True,
+                )
+                os.close(slave_fd)
+                slave_fd = -1
+
+                with job._lock:
+                    job._master_fd = master_fd
+                    job._proc = proc
+                    try:
+                        job._pgid = os.getpgid(proc.pid)
+                    except Exception:
+                        job._pgid = None
+
+                pending_buf = ""
+
+                def _emit_clean_text(text_chunk: str) -> None:
+                    nonlocal pending_buf
+                    pending_buf += text_chunk
+                    while True:
+                        idx = pending_buf.find(EVENT_MARKER)
+                        if idx == -1:
+                            # Keep trailing partial prefix if buffer ends with start of EVENT_MARKER
+                            keep = 0
+                            max_k = min(len(EVENT_MARKER) - 1, len(pending_buf))
+                            for k in range(max_k, 0, -1):
+                                if EVENT_MARKER.startswith(pending_buf[-k:]):
+                                    keep = k
+                                    break
+                            emit_now = pending_buf[: len(pending_buf) - keep]
+                            pending_buf = pending_buf[len(pending_buf) - keep :]
+                            if emit_now:
+                                job.append_log(emit_now, log_fh)
+                            break
+
+                        # Flush text before EVENT_MARKER
+                        if idx > 0:
+                            job.append_log(pending_buf[:idx], log_fh)
+                            pending_buf = pending_buf[idx:]
+
+                        nl = pending_buf.find("\n")
+                        if nl == -1:
+                            # Wait for full event line
+                            break
+                        line = pending_buf[:nl].rstrip("\r")
+                        pending_buf = pending_buf[nl + 1 :]
+                        json_str = line[len(EVENT_MARKER) :].strip()
+                        try:
+                            payload = json.loads(json_str)
+                            if isinstance(payload, dict):
+                                job.handle_structured_event(payload)
+                        except Exception:
+                            # Malformed event, ignore silently
+                            pass
+
+                while True:
+                    rlist, _, _ = select.select([master_fd], [], [], 0.25)
+                    if master_fd in rlist:
+                        try:
+                            chunk = os.read(master_fd, 4096)
+                        except OSError as exc:
+                            if exc.errno == errno.EIO:
+                                break
+                            raise
+                        if not chunk:
+                            break
+                        _emit_clean_text(chunk.decode("utf-8", errors="replace"))
+                    else:
+                        if proc.poll() is not None:
+                            # Drain any remaining buffered data
+                            while True:
+                                r2, _, _ = select.select([master_fd], [], [], 0.05)
+                                if master_fd not in r2:
+                                    break
+                                try:
+                                    c2 = os.read(master_fd, 4096)
+                                except OSError:
+                                    break
+                                if not c2:
+                                    break
+                                _emit_clean_text(c2.decode("utf-8", errors="replace"))
+                            break
+
+                if pending_buf:
+                    job.append_log(pending_buf, log_fh)
+                    pending_buf = ""
+
+                rc = proc.wait()
+                footer = f"\n------------------------------------------------------------\n"
+                if job.cancel_requested:
+                    footer += f"\x1b[33m[Web 任务已中止]\x1b[0m 退出码: {rc}\n"
+                elif rc == 0:
+                    footer += f"\x1b[32m[Web 任务完成]\x1b[0m 退出码: 0\n"
+                else:
+                    footer += f"\x1b[31m[Web 任务失败]\x1b[0m 退出码: {rc}\n"
+                job.append_log(footer, log_fh)
+        except Exception as exc:
+            try:
+                with open(job.log_path, "a", encoding="utf-8") as efh:
+                    job.append_log(f"\n\x1b[31m[Web 调度器异常]\x1b[0m {exc}\n", efh)
+            except Exception:
+                pass
+            rc = 1
+        finally:
+            if slave_fd >= 0:
+                try:
+                    os.close(slave_fd)
+                except Exception:
+                    pass
+            try:
+                os.close(master_fd)
+            except Exception:
+                pass
+            shutil.rmtree(str(secret_dir), ignore_errors=True)
+            chown_to_invoker(job.log_path)
+            job.finish(rc)
+            self._persist_job(job)

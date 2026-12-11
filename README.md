@@ -30,7 +30,8 @@ rootfs-kit/
 ├── templates/
 │   ├── base.conf.example             # 数据仓底座配置模板
 │   ├── exclude.list                  # 默认差异排除清单
-│   └── rootfs-repo.gitattributes     # 数据仓推荐 Git LFS + LF 属性模板
+│   ├── rootfs-repo.gitattributes     # 数据仓推荐 Git LFS + LF 属性模板
+│   └── rootfs-kit-web.service.example # 局域网 Web 管理端 systemd 服务模板
 ├── scripts/
 │   ├── rootfs_tool.py                # 差异提取 (extract)、还原 (apply)、校验 (verify/compare) 核心引擎
 │   ├── lib_ui.sh                     # 命令行图形化面板、进度条、状态徽章与耗时表渲染库
@@ -41,10 +42,18 @@ rootfs-kit/
 │   ├── pack_rootfs.sh                # 还原或从目录直写 ext4 镜像（默认 mke2fs -d，保留 --legacy-ext4）
 │   ├── verify_rootfs.sh              # 根文件系统权限与敏感残留体检
 │   ├── release_build.sh              # 统一编排：三锁防串 + 板端同步 + .ko 同步 + /etc/buildinfo + SDK 打包 + 发布归档
-│   └── release_wizard.sh             # 交互式发布向导（实时展示 SDK 锁状态、引导选板子/填版本说明/确认执行）
+│   ├── release_wizard.sh             # 交互式发布向导（实时展示 SDK 锁状态、引导选板子/填版本说明/确认执行）
+│   └── web_start.sh                  # 局域网 Web 管理端启动与账号管理入口
+├── web/                              # 零依赖 Python 3 标准库 + 原生离线单页 Web 控制台
+│   ├── auth.py                       # 多用户 PBKDF2 鉴权、会话与操作审计
+│   ├── inspector.py                  # Profile/锁/磁盘/Git分支/KO预览/归档/配置读写
+│   ├── runner.py                     # 多任务 PTY 调度、运行中交互弹窗桥接与 SSE 广播
+│   ├── server.py                     # HTTP/1.1 + SSE + Range 大文件断点下载服务
+│   └── static/                       # 离线单页前端 (index.html / styles.css / app.js)
 └── docs/
     ├── 命令速查手册.md
     ├── 多SDK并发与交互式发布工作流设计方案.md
+    ├── Web可视化管理端设计方案.md
     └── Git 增量管理嵌入式 Linux 根文件系统/
 ```
 
@@ -96,7 +105,7 @@ sudo -E ./scripts/release_build.sh \
   --auto-push -m "sync: board updates"
 ```
 
-### 4. 交互式发布向导（日常推荐入口）
+### 4. 交互式发布向导（终端入口）
 
 ```bash
 # 只读演练（无需 root，实时查看各 SDK Profile 并发锁状态）
@@ -105,5 +114,17 @@ sudo -E ./scripts/release_build.sh \
 # 正式交互式发布（引导选 SDK 副本 -> 输入板子 IP/密码 -> 选编译/同步/归档 -> 填版本说明 -> 总览确认）
 sudo -E ./scripts/release_wizard.sh
 ```
+
+### 5. 局域网 Web 可视化控制台（团队协作入口，零第三方依赖）
+
+```bash
+# 1) 首次初始化管理员账号（无需 root；账号保存在本地 gitignored 的 web/users.local.json）
+./scripts/web_start.sh --init-admin
+
+# 2) 启动局域网 Web 服务（默认监听 0.0.0.0:8088；正式构建请用 sudo -E 启动）
+sudo -E ./scripts/web_start.sh --port 8088
+```
+
+> 局域网内浏览器访问 `http://<构建机IP>:8088` 即可登录使用：支持多用户权限与各自 Git 提交身份绑定、实时并发锁/磁盘监控、SDK Kernel 与数据仓分支查看切换、`.ko` 规则实时预览、SSE 彩色日志流、敏感残留（NM/垃圾桶）运行中网页弹窗决策、5GB+ `update.img` 断点续传下载以及在线配置编辑。开机自启可参考 [templates/rootfs-kit-web.service.example](templates/rootfs-kit-web.service.example) 与 [docs/Web可视化管理端设计方案.md](docs/Web可视化管理端设计方案.md)。
 
 > 并发安全保障：同一 SDK 目录、同一块开发板 IP、同一数据仓工作目录均通过内核 `flock` 互斥拦截；不同 SDK 副本 + 不同开发板可安全并行构建，缓存按 `<sdk_hash>_<board_ip>` 隔离，全量包自动按 `<profile>/<时间戳>/` 独立归档并生成 `SHA256SUMS`。

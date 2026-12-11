@@ -1,0 +1,716 @@
+#!/usr/bin/env python3
+"""Zero-dependency HTTP/1.1 + SSE + Range download server for rootfs-kit Web UI."""
+
+import argparse
+import getpass
+import json
+import mimetypes
+import os
+import queue
+import re
+import socket
+import sys
+import urllib.parse
+from http import cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, Optional, Tuple
+
+# Allow running both as `python3 -m web.server` and `python3 web/server.py`
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from web.auth import AuditLogger, AuthManager
+    from web.inspector import Inspector, list_active_locks
+    from web.runner import JobManager
+else:
+    from .auth import AuditLogger, AuthManager
+    from .inspector import Inspector, list_active_locks
+    from .runner import JobManager
+
+COOKIE_NAME = "rk_session"
+MAX_JSON_BODY = 2 * 1024 * 1024  # 2MB
+STREAM_CHUNK_SIZE = 1024 * 1024  # 1MB for large update.img downloads
+
+
+class AppContext:
+    def __init__(self, tool_dir: Path, users_file: Path, data_dir: Path) -> None:
+        self.tool_dir = tool_dir
+        self.static_dir = tool_dir / "web" / "static"
+        self.auth = AuthManager(users_file)
+        self.audit = AuditLogger(data_dir / "audit.jsonl")
+        self.inspector = Inspector(tool_dir)
+        self.jobs = JobManager(tool_dir, data_dir, self.inspector)
+        self.is_root = (os.geteuid() == 0)
+        self.hostname = socket.gethostname()
+
+
+class RootfsKitHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+    def __init__(self, server_address: Tuple[str, int], ctx: AppContext) -> None:
+        self.ctx = ctx
+        super().__init__(server_address, RequestHandler)
+
+
+class RequestHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:
+        # Compact access log without noisy static polls
+        msg = format % args
+        if "/api/dashboard" in msg or "/api/jobs" in msg and "GET " in msg:
+            return
+        sys.stderr.write(f"[web] {self.client_address[0]} - {msg}\n")
+
+    @property
+    def ctx(self) -> AppContext:
+        return self.server.ctx  # type: ignore[attr-defined]
+
+    def _client_ip(self) -> str:
+        xff = self.headers.get("X-Forwarded-For", "").strip()
+        if xff:
+            return xff.split(",")[0].strip()
+        return self.client_address[0]
+
+    def _session_token(self) -> Optional[str]:
+        raw = self.headers.get("Cookie", "")
+        if not raw:
+            return None
+        c = cookies.SimpleCookie()
+        try:
+            c.load(raw)
+        except Exception:
+            return None
+        morsel = c.get(COOKIE_NAME)
+        return morsel.value if morsel else None
+
+    def _current_user(self) -> Optional[Dict[str, Any]]:
+        return self.ctx.auth.validate_session(self._session_token())
+
+    def _send_json(self, status: int, payload: Any, extra_headers: Optional[Dict[str, str]] = None) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self) -> Dict[str, Any]:
+        cl = int(self.headers.get("Content-Length") or "0")
+        if cl <= 0:
+            return {}
+        if cl > MAX_JSON_BODY:
+            raise ValueError("请求体过大")
+        raw = self.rfile.read(cl)
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON 请求体必须为对象")
+        return data
+
+    def _require_auth(self, admin_only: bool = False) -> Optional[Dict[str, Any]]:
+        user = self._current_user()
+        if not user:
+            self._send_json(401, {"error": "未登录或会话已过期", "code": "UNAUTHORIZED"})
+            return None
+        if admin_only and user.get("role") != "admin":
+            self._send_json(403, {"error": "该操作需要管理员 (admin) 权限", "code": "FORBIDDEN"})
+            return None
+        return user
+
+    def _serve_static(self, rel_path: str) -> None:
+        if rel_path in ("", "/"):
+            rel_path = "index.html"
+        else:
+            rel_path = rel_path.lstrip("/")
+        if ".." in rel_path or "\\" in rel_path:
+            self._send_json(400, {"error": "非法路径"})
+            return
+        full = (self.ctx.static_dir / rel_path).resolve()
+        if not str(full).startswith(str(self.ctx.static_dir.resolve()) + os.sep) or not full.is_file():
+            self._send_json(404, {"error": "文件不存在"})
+            return
+        ctype, _ = mimetypes.guess_type(str(full))
+        if not ctype:
+            ctype = "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype += "; charset=utf-8"
+        data = full.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve_file_range(self, file_path: Path, download_name: Optional[str] = None) -> None:
+        total = file_path.stat().st_size
+        start = 0
+        end = total - 1 if total > 0 else 0
+        status = 200
+        range_hdr = self.headers.get("Range", "").strip()
+
+        if range_hdr and total > 0:
+            m = re.match(r"^bytes=(\d*)-(\d*)$", range_hdr)
+            if not m:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            s_str, e_str = m.group(1), m.group(2)
+            if s_str == "" and e_str == "":
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if s_str == "":
+                suffix = int(e_str)
+                start = max(0, total - suffix)
+                end = total - 1
+            else:
+                start = int(s_str)
+                end = int(e_str) if e_str else total - 1
+            if start >= total or start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            end = min(end, total - 1)
+            status = 206
+
+        length = (end - start + 1) if total > 0 else 0
+        fname = download_name or file_path.name
+        quoted_fname = urllib.parse.quote(fname)
+
+        self.send_response(status)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Content-Disposition", f"attachment; filename=\"{fname}\"; filename*=UTF-8''{quoted_fname}")
+        self.send_header("Cache-Control", "no-store")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+        self.end_headers()
+
+        if length == 0:
+            return
+        try:
+            with open(file_path, "rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(STREAM_CHUNK_SIZE, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _handle_sse_stream(self, job_id: str) -> None:
+        job = self.ctx.jobs.get_job(job_id)
+        if not job:
+            self._send_json(404, {"error": "任务不存在"})
+            return
+
+        q, snap, log_text = job.subscribe()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "keep-alive")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        def _write_evt(event_name: str, data_obj: Any) -> None:
+            payload = f"event: {event_name}\ndata: {json.dumps(data_obj, ensure_ascii=False)}\n\n"
+            self.wfile.write(payload.encode("utf-8"))
+            self.wfile.flush()
+
+        try:
+            _write_evt("snapshot", {"job": snap, "log": log_text})
+            if snap["status"] not in ("running", "waiting_input"):
+                return
+            while True:
+                try:
+                    item = q.get(timeout=15.0)
+                    _write_evt(item["event"], item["data"])
+                    if item["event"] == "done":
+                        break
+                except queue.Empty:
+                    self.wfile.write(b": keepalive\n\n")
+                    self.wfile.flush()
+                    if job.status not in ("running", "waiting_input"):
+                        break
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            job.unsubscribe(q)
+
+    # ---- HTTP Verb Dispatch ----
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        if not path.startswith("/api/"):
+            self._serve_static(path)
+            return
+
+        try:
+            if path == "/api/auth/status":
+                user = self._current_user()
+                self._send_json(200, {
+                    "has_users": self.ctx.auth.has_users(),
+                    "authenticated": bool(user),
+                    "user": user,
+                    "is_root": self.ctx.is_root,
+                    "hostname": self.ctx.hostname,
+                })
+                return
+
+            if path == "/api/auth/me":
+                user = self._require_auth()
+                if not user:
+                    return
+                self._send_json(200, {
+                    "user": user,
+                    "is_root": self.ctx.is_root,
+                    "hostname": self.ctx.hostname,
+                })
+                return
+
+            user = self._require_auth()
+            if not user:
+                return
+
+            if path == "/api/dashboard":
+                profiles = self.ctx.inspector.list_profiles()
+                locks = list_active_locks()
+                disks = self.ctx.inspector.list_disk_usage(profiles)
+                jobs = self.ctx.jobs.list_jobs(limit=20)
+                active_jobs = [j for j in jobs if j["status"] in ("running", "waiting_input")]
+                self._send_json(200, {
+                    "hostname": self.ctx.hostname,
+                    "is_root": self.ctx.is_root,
+                    "profiles": profiles,
+                    "locks": locks,
+                    "disks": disks,
+                    "active_jobs": active_jobs,
+                    "recent_jobs": jobs[:8],
+                })
+                return
+
+            if path == "/api/profiles":
+                self._send_json(200, {"profiles": self.ctx.inspector.list_profiles()})
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/detail$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                self._send_json(200, self.ctx.inspector.get_profile_detail(pid))
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/ko-preview$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                kver = qs.get("kver", [None])[0]
+                self._send_json(200, self.ctx.inspector.preview_ko_rules(pid, kver))
+                return
+
+            if path == "/api/jobs":
+                limit = int(qs.get("limit", ["50"])[0] or "50")
+                self._send_json(200, {"jobs": self.ctx.jobs.list_jobs(limit=limit)})
+                return
+
+            m = re.match(r"^/api/jobs/([^/]+)$", path)
+            if m:
+                jid = urllib.parse.unquote(m.group(1))
+                job = self.ctx.jobs.get_job(jid)
+                if not job:
+                    self._send_json(404, {"error": "任务不存在"})
+                    return
+                self._send_json(200, {"job": job.to_summary(), "log": job.get_log_text()})
+                return
+
+            m = re.match(r"^/api/jobs/([^/]+)/stream$", path)
+            if m:
+                jid = urllib.parse.unquote(m.group(1))
+                self._handle_sse_stream(jid)
+                return
+
+            m = re.match(r"^/api/jobs/([^/]+)/log$", path)
+            if m:
+                jid = urllib.parse.unquote(m.group(1))
+                job = self.ctx.jobs.get_job(jid)
+                if not job or not job.log_path.is_file():
+                    self._send_json(404, {"error": "日志文件不存在"})
+                    return
+                self._serve_file_range(job.log_path, download_name=f"rootfs-kit_{jid}.log")
+                return
+
+            if path == "/api/archives":
+                pf = qs.get("profile", [None])[0]
+                self._send_json(200, {"archives": self.ctx.inspector.list_archives(pf)})
+                return
+
+            if path == "/api/archives/download":
+                pf = qs.get("profile", [""])[0]
+                rel = qs.get("release", [""])[0]
+                fname = qs.get("file", [""])[0]
+                fpath = self.ctx.inspector.resolve_archive_file(pf, rel, fname)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "archive.download", {"profile": pf, "release": rel, "file": fname})
+                self._serve_file_range(fpath)
+                return
+
+            if path == "/api/configs":
+                self._send_json(200, {"configs": self.ctx.inspector.list_editable_configs()})
+                return
+
+            if path == "/api/configs/file":
+                key = qs.get("key", [""])[0]
+                self._send_json(200, self.ctx.inspector.read_config_file(key))
+                return
+
+            if path == "/api/users":
+                if user.get("role") != "admin":
+                    self._send_json(403, {"error": "需要管理员权限"})
+                    return
+                self._send_json(200, {"users": self.ctx.auth.list_users()})
+                return
+
+            if path == "/api/audit":
+                limit = int(qs.get("limit", ["100"])[0] or "100")
+                ufilter = None if user.get("role") == "admin" else user["username"]
+                self._send_json(200, {"entries": self.ctx.audit.list_recent(limit=limit, username_filter=ufilter)})
+                return
+
+            self._send_json(404, {"error": "接口不存在"})
+        except FileNotFoundError as exc:
+            self._send_json(404, {"error": str(exc)})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except PermissionError as exc:
+            self._send_json(403, {"error": str(exc)})
+        except Exception as exc:
+            self._send_json(500, {"error": str(exc)})
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+
+        try:
+            if path == "/api/auth/login":
+                body = self._read_json()
+                uname = str(body.get("username") or "").strip()
+                pw = str(body.get("password") or "")
+                res = self.ctx.auth.authenticate(uname, pw)
+                if not res:
+                    self.ctx.audit.log(uname or "anonymous", "none", self._client_ip(), "auth.login", {"reason": "bad_credentials"}, ok=False)
+                    self._send_json(401, {"error": "用户名或密码错误"})
+                    return
+                token, user = res
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "auth.login", {})
+                cookie_val = f"{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"
+                self._send_json(200, {"user": user, "is_root": self.ctx.is_root, "hostname": self.ctx.hostname}, {"Set-Cookie": cookie_val})
+                return
+
+            if path == "/api/auth/logout":
+                user = self._current_user()
+                self.ctx.auth.logout(self._session_token())
+                if user:
+                    self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "auth.logout", {})
+                cookie_val = f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+                self._send_json(200, {"ok": True}, {"Set-Cookie": cookie_val})
+                return
+
+            user = self._require_auth()
+            if not user:
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/checkout$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                kind = str(body.get("kind") or "")
+                target = str(body.get("target") or "")
+                res = self.ctx.inspector.checkout_branch(pid, kind, target)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "git.checkout", {"profile": pid, "kind": kind, "target": target})
+                self._send_json(200, res)
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/test-board$", path)
+            if m:
+                body = self._read_json()
+                board_host = str(body.get("board_host") or "")
+                password = str(body.get("board_password") or "")
+                res = self.ctx.inspector.test_board_ssh(board_host, password)
+                self._send_json(200, res)
+                return
+
+            if path == "/api/jobs":
+                body = self._read_json()
+                job = self.ctx.jobs.create_and_start_job(body, user)
+                self.ctx.audit.log(
+                    user["username"],
+                    user["role"],
+                    self._client_ip(),
+                    "job.start",
+                    {
+                        "job_id": job.id,
+                        "profile": job.profile_name,
+                        "mode": job.mode,
+                        "dry_run": job.dry_run,
+                        "board_host": job.board_host,
+                        "git_author": job.git_author,
+                        "commit_msg": job.commit_msg[:120],
+                    },
+                )
+                self._send_json(201, {"job": job.to_summary()})
+                return
+
+            m = re.match(r"^/api/jobs/([^/]+)/respond$", path)
+            if m:
+                jid = urllib.parse.unquote(m.group(1))
+                job = self.ctx.jobs.get_job(jid)
+                if not job:
+                    self._send_json(404, {"error": "任务不存在"})
+                    return
+                if user.get("role") != "admin" and job.operator != user["username"]:
+                    self._send_json(403, {"error": "仅任务发起人或管理员可提交交互决策"})
+                    return
+                body = self._read_json()
+                val = str(body.get("value") or "").strip()
+                job.send_input(val, user["username"])
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "job.respond", {"job_id": jid, "value": val})
+                self._send_json(200, {"ok": True, "job": job.to_summary()})
+                return
+
+            m = re.match(r"^/api/jobs/([^/]+)/cancel$", path)
+            if m:
+                jid = urllib.parse.unquote(m.group(1))
+                job = self.ctx.jobs.get_job(jid)
+                if not job:
+                    self._send_json(404, {"error": "任务不存在"})
+                    return
+                if user.get("role") != "admin" and job.operator != user["username"]:
+                    self._send_json(403, {"error": "仅任务发起人或管理员可中止任务"})
+                    return
+                job.request_cancel()
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "job.cancel", {"job_id": jid})
+                self._send_json(200, {"ok": True, "job": job.to_summary()})
+                return
+
+            if path == "/api/users":
+                if user.get("role") != "admin":
+                    self._send_json(403, {"error": "需要管理员权限"})
+                    return
+                body = self._read_json()
+                saved = self.ctx.auth.upsert_user(
+                    username=str(body.get("username") or ""),
+                    password=body.get("password") if body.get("password") else None,
+                    role=str(body.get("role") or "operator"),
+                    display_name=body.get("display_name"),
+                    git_name=body.get("git_name"),
+                    git_email=body.get("git_email"),
+                )
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "user.upsert", {"target": saved["username"], "role": saved["role"]})
+                self._send_json(200, {"user": saved})
+                return
+
+            self._send_json(404, {"error": "接口不存在"})
+        except FileNotFoundError as exc:
+            self._send_json(404, {"error": str(exc)})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except PermissionError as exc:
+            self._send_json(403, {"error": str(exc)})
+        except RuntimeError as exc:
+            self._send_json(409, {"error": str(exc)})
+        except Exception as exc:
+            self._send_json(500, {"error": str(exc)})
+
+    def do_PUT(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+
+        try:
+            user = self._require_auth(admin_only=True)
+            if not user:
+                return
+
+            if path == "/api/configs/file":
+                body = self._read_json()
+                key = str(body.get("key") or "")
+                content = str(body.get("content") or "")
+                res = self.ctx.inspector.write_config_file(key, content)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "config.write", {"key": key, "backup": res.get("backup_path", "")})
+                self._send_json(200, res)
+                return
+
+            self._send_json(404, {"error": "接口不存在"})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            self._send_json(500, {"error": str(exc)})
+
+    def do_DELETE(self) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        path = parsed.path
+
+        try:
+            user = self._require_auth(admin_only=True)
+            if not user:
+                return
+
+            m = re.match(r"^/api/users/([^/]+)$", path)
+            if m:
+                target = urllib.parse.unquote(m.group(1))
+                if target == user["username"]:
+                    self._send_json(400, {"error": "不能删除当前登录账号"})
+                    return
+                self.ctx.auth.delete_user(target)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "user.delete", {"target": target})
+                self._send_json(200, {"ok": True})
+                return
+
+            self._send_json(404, {"error": "接口不存在"})
+        except KeyError as exc:
+            self._send_json(404, {"error": str(exc)})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:
+            self._send_json(500, {"error": str(exc)})
+
+
+def _detect_lan_ips() -> list:
+    ips = []
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))
+        ip = s.getsockname()[0]
+        s.close()
+        if ip and not ip.startswith("127."):
+            ips.append(ip)
+    except Exception:
+        pass
+    return ips
+
+
+def cli_manage_users(auth: AuthManager, args: argparse.Namespace) -> int:
+    if args.list_users:
+        users = auth.list_users()
+        if not users:
+            print("当前尚未配置任何 Web 用户。请运行 --init-admin 创建管理员账号。")
+            return 0
+        print(f"{'用户名':<16} {'角色':<10} {'显示名':<16} {'Git 提交身份'}")
+        print("-" * 72)
+        for u in users:
+            git_id = f"{u['git_name']} <{u['git_email']}>" if (u["git_name"] or u["git_email"]) else "(未绑定)"
+            print(f"{u['username']:<16} {u['role']:<10} {u['display_name']:<16} {git_id}")
+        return 0
+
+    if args.init_admin or args.add_user:
+        role = "admin" if args.init_admin else (args.role or "operator")
+        username = args.username
+        if not username:
+            default_u = "admin" if args.init_admin else ""
+            prompt = f"请输入用户名 [{default_u}]: " if default_u else "请输入用户名: "
+            username = input(prompt).strip() or default_u
+        display_name = args.display_name
+        if display_name is None:
+            display_name = input(f"显示名称 [{username}]: ").strip() or username
+        git_name = args.git_name
+        if git_name is None:
+            git_name = input("绑定的 Git 提交人姓名 (可选，推荐填写): ").strip()
+        git_email = args.git_email
+        if git_email is None:
+            git_email = input("绑定的 Git 提交人邮箱 (可选，推荐填写): ").strip()
+        password = args.password
+        if not password:
+            pw1 = getpass.getpass("设置登录密码 (至少4位): ")
+            pw2 = getpass.getpass("再次确认密码: ")
+            if pw1 != pw2:
+                print("错误: 两次输入密码不一致", file=sys.stderr)
+                return 1
+            password = pw1
+        saved = auth.upsert_user(
+            username=username,
+            password=password,
+            role=role,
+            display_name=display_name,
+            git_name=git_name,
+            git_email=git_email,
+        )
+        print(f"已保存用户: {saved['username']} (角色={saved['role']}, Git={saved['git_name']} <{saved['git_email']}>)")
+        print(f"账号文件: {auth.users_file}")
+        return 0
+
+    return 0
+
+
+def main() -> int:
+    tool_dir = Path(__file__).resolve().parent.parent
+    parser = argparse.ArgumentParser(description="rootfs-kit 局域网 Web 可视化管理端")
+    parser.add_argument("--host", default="0.0.0.0", help="监听地址 (默认: 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=8088, help="监听端口 (默认: 8088)")
+    parser.add_argument("--users-file", default=str(tool_dir / "web" / "users.local.json"), help="多用户账号表路径")
+    parser.add_argument("--data-dir", default=str(tool_dir / "web" / "data.local"), help="本地任务日志与审计数据目录")
+    parser.add_argument("--init-admin", action="store_true", help="交互式创建/重置管理员账号后退出")
+    parser.add_argument("--add-user", action="store_true", help="创建或更新团队用户后退出")
+    parser.add_argument("--list-users", action="store_true", help="列出当前已配置的账号后退出")
+    parser.add_argument("--username", default="", help="配合 --init-admin / --add-user 使用")
+    parser.add_argument("--password", default="", help="配合 --init-admin / --add-user 使用")
+    parser.add_argument("--role", default="operator", choices=["admin", "operator"], help="配合 --add-user 使用")
+    parser.add_argument("--display-name", default=None, help="显示名称")
+    parser.add_argument("--git-name", default=None, help="绑定的 Git user.name")
+    parser.add_argument("--git-email", default=None, help="绑定的 Git user.email")
+    args = parser.parse_args()
+
+    users_file = Path(args.users_file)
+    data_dir = Path(args.data_dir)
+    auth = AuthManager(users_file)
+
+    if args.init_admin or args.add_user or args.list_users:
+        return cli_manage_users(auth, args)
+
+    if not auth.has_users():
+        print("错误: 尚未配置任何登录账号！为保证局域网访问安全，请先运行:", file=sys.stderr)
+        print("  ./scripts/web_start.sh --init-admin", file=sys.stderr)
+        return 1
+
+    ctx = AppContext(tool_dir, users_file, data_dir)
+    server = RootfsKitHTTPServer((args.host, args.port), ctx)
+
+    print("=" * 64)
+    print("  rootfs-kit 局域网 Web 可视化管理端 已启动")
+    print("=" * 64)
+    print(f"  监听地址: http://{args.host}:{args.port}")
+    for ip in _detect_lan_ips():
+        print(f"  局域网访问: http://{ip}:{args.port}")
+    print(f"  本地访问:   http://127.0.0.1:{args.port}")
+    print(f"  运行权限:   {'root (支持完整构建与预检)' if ctx.is_root else '非 root (仅支持 --dry-run 预检与查看；正式打包请用 sudo -E 启动)'}")
+    print(f"  账号配置:   {users_file}")
+    print("=" * 64)
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n正在关闭 Web 服务...")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

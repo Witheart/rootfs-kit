@@ -1,4 +1,7 @@
 profiles/*.local.conf
+profiles/*.local.conf.bak*
+web/*.local.json
+web/data.local/
 *.local.md
 HANDOFF.local.md
 /out/

@@ -574,9 +574,15 @@ preflight_git_repo() {
     fi
 
     if [[ $AUTO_PUSH -eq 1 || "$mode" == "warn" ]]; then
+        local askpass_env="GIT_TERMINAL_PROMPT=0"
+        if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then
+            local esc_askpass=""
+            printf -v esc_askpass '%q' "${ROOTFS_KIT_GIT_ASKPASS}"
+            askpass_env="GIT_ASKPASS=${esc_askpass} GIT_TERMINAL_PROMPT=0"
+        fi
         if run_as_sdk_user "git -C '$REPO_DIR' remote get-url origin >/dev/null 2>&1"; then
-            if run_as_sdk_user "GIT_TERMINAL_PROMPT=0 git -C '$REPO_DIR' ls-remote --heads origin >/dev/null 2>&1"; then
-                [[ "$mode" == "warn" ]] && ui_ok "Git 远端 origin 非交互免密连通正常"
+            if run_as_sdk_user "${askpass_env} git -C '$REPO_DIR' ls-remote --heads origin >/dev/null 2>&1"; then
+                [[ "$mode" == "warn" ]] && ui_ok "Git 远端 origin 非交互认证连通正常"
             else
                 if [[ $AUTO_PUSH -eq 1 && "$mode" == "strict" ]]; then
                     ui_err "Git 远端 origin 非交互认证失败，无法执行 --auto-push！"
@@ -1001,6 +1007,32 @@ sanitize_board_stage() {
     chmod 1777 "${root}/tmp"
 }
 
+rk_web_emit_prompt() {
+    [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]] || return 0
+    local kind="$1"
+    local title="$2"
+    local detail="$3"
+    local opt1="$4"
+    local opt2="$5"
+    local opt3="$6"
+    python3 -c '
+import json, sys
+kind, title, detail, o1, o2, o3 = sys.argv[1:7]
+payload = {
+    "type": "prompt",
+    "kind": kind,
+    "title": title,
+    "detail": detail,
+    "options": [
+        {"value": "1", "label": o1},
+        {"value": "2", "label": o2},
+        {"value": "3", "label": o3},
+    ],
+}
+print("\n@@RK_EVENT@@" + json.dumps(payload, ensure_ascii=False), flush=True)
+' "$kind" "$title" "$detail" "$opt1" "$opt2" "$opt3"
+}
+
 check_sensitive_data() {
     local root="$1"
     local action=""
@@ -1028,6 +1060,14 @@ check_sensitive_data() {
                     ls -la "$nm_dir" 2>/dev/null || true
                     echo ""
                     if [[ -t 0 ]]; then
+                        local nm_detail
+                        nm_detail="$(ls -la "$nm_dir" 2>/dev/null || true)"
+                        rk_web_emit_prompt "nm" \
+                            "检测到目标镜像存在 NetworkManager 网络配置文件" \
+                            "$nm_detail" \
+                            "保留网络配置，继续打包" \
+                            "清空网络配置文件，继续打包" \
+                            "停止打包，手动处理"
                         echo "请选择处理方式:"
                         echo "  1) 保留配置，继续打包"
                         echo "  2) 清空配置文件，继续打包"
@@ -1107,6 +1147,23 @@ check_sensitive_data() {
                 done
                 echo ""
                 if [[ -t 0 ]]; then
+                    local trash_detail=""
+                    for username in "${trash_users[@]}"; do
+                        tf="${root}/home/${username}/.local/share/Trash/files"
+                        ti="${root}/home/${username}/.local/share/Trash/info"
+                        if [[ -d "$tf" ]] && [[ -n "$(ls -A "$tf" 2>/dev/null)" ]]; then
+                            trash_detail+="[用户 ${username} 垃圾桶 files]"$'\n'"$(ls -la "$tf" 2>/dev/null || true)"$'\n'
+                        fi
+                        if [[ -d "$ti" ]] && [[ -n "$(ls -A "$ti" 2>/dev/null)" ]]; then
+                            trash_detail+="[用户 ${username} 垃圾桶 info]"$'\n'"$(ls -la "$ti" 2>/dev/null || true)"$'\n'
+                        fi
+                    done
+                    rk_web_emit_prompt "trash" \
+                        "检测到目标镜像用户垃圾桶中有残留文件" \
+                        "$trash_detail" \
+                        "保留垃圾桶文件，继续打包" \
+                        "清空用户垃圾桶，继续打包" \
+                        "停止打包，手动处理"
                     echo "请选择处理方式:"
                     echo "  1) 保留文件，继续打包"
                     echo "  2) 清空垃圾桶，继续打包"
@@ -1351,6 +1408,9 @@ archive_release_artifacts() {
     chown -h "${SDK_USER}:${SDK_USER}" "${profile_rel_dir}/latest" 2>/dev/null || true
     LAST_ARCH_DIR="$arch_dir"
     ui_ok "已完成发布归档: ${arch_dir} (最新指针: ${profile_rel_dir}/latest)"
+    if [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then
+        python3 -c 'import json,sys; print("\n@@RK_EVENT@@" + json.dumps({"type":"archive","dir":sys.argv[1],"profile":sys.argv[2],"stamp":sys.argv[3]}, ensure_ascii=False), flush=True)' "$arch_dir" "$PROFILE_SAFE" "$RUN_STAMP"
+    fi
     check_archive_hints "$PROFILE_SAFE"
 }
 
@@ -1564,7 +1624,13 @@ if [[ $AUTO_COMMIT -eq 1 ]]; then
     fi
     run_as_sdk_user "cd '$REPO_DIR' && git add -A .gitattributes overlay meta && if git diff --cached --quiet; then echo '数据仓 Git 无新变更，跳过 commit'; else ${GIT_COMMIT_PREFIX} commit -m ${ESC_COMMIT_MSG}; fi"
     if [[ $AUTO_PUSH -eq 1 ]]; then
-        run_as_sdk_user "cd '$REPO_DIR' && git push"
+        local push_env="GIT_TERMINAL_PROMPT=0"
+        if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then
+            local esc_push_askpass=""
+            printf -v esc_push_askpass '%q' "${ROOTFS_KIT_GIT_ASKPASS}"
+            push_env="GIT_ASKPASS=${esc_push_askpass} GIT_TERMINAL_PROMPT=0"
+        fi
+        run_as_sdk_user "cd '$REPO_DIR' && ${push_env} git push"
     fi
     rk_timer_end
 fi

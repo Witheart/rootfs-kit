@@ -241,6 +241,9 @@ rk_update_lock_stage() {
     for lf in "${RK_HELD_LOCK_FILES[@]+"${RK_HELD_LOCK_FILES[@]}"}"; do
         [[ -n "$lf" ]] && rk_write_lock_meta "$lf" "$stage"
     done
+    if [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then
+        printf '\n@@RK_EVENT@@{"type":"stage","stage":"%s"}\n' "$stage"
+    fi
 }
 
 rk_release_all_locks() {

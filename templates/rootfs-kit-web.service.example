@@ -1,0 +1,27 @@
+# rootfs-kit 局域网 Web 管理端 systemd 开机自启模板
+# 使用方法:
+#   1) 先在工具目录下运行: ./scripts/web_start.sh --init-admin
+#   2) 复制本文件为 /etc/systemd/system/rootfs-kit-web.service
+#   3) 将下方的 /path/to/rootfs-kit 和 your-build-user 替换为实际路径和构建用户名
+#   4) 执行:
+#        sudo systemctl daemon-reload
+#        sudo systemctl enable --now rootfs-kit-web
+#        sudo systemctl status rootfs-kit-web
+
+[Unit]
+Description=rootfs-kit LAN Web Console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/rootfs-kit
+# SUDO_USER 用于让底层 SDK 编译与 Git 提交以指定普通用户执行，避免产生 root 属主产物
+Environment=SUDO_USER=your-build-user
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /path/to/rootfs-kit/web/server.py --host 0.0.0.0 --port 8088
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
