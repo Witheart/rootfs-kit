@@ -127,11 +127,23 @@ select_or_switch_branch() {
         dirty_tag="${C_BGREEN}[工作区干净]${C_RESET}"
     fi
 
-    # Collect local branches + remote branches (deduplicated)
+    # Collect remote branches first so local branches can display whether a matching origin/* exists
+    local -A remote_by_short=()
+    local rb rshort
+    while IFS= read -r rb; do
+        [[ -n "$rb" ]] || continue
+        [[ "$rb" == */HEAD || "$rb" == *"->"* ]] && continue
+        rshort="${rb#*/}"
+        [[ "$rshort" == "HEAD" ]] && continue
+        remote_by_short["$rshort"]="$rb"
+    done < <(git -C "$repo_path" branch -r --format='%(refname:short)' 2>/dev/null | sort)
+
+    # Collect local branches + remote-only branches (deduplicated)
     local -a candidates=()
+    local -a cand_tags=()
     local -A seen=()
     seen["$cur_br"]=1
-    local b
+    local b up
     while IFS= read -r b; do
         b="${b#\* }"
         b="${b#"${b%%[![:space:]]*}"}"
@@ -139,25 +151,43 @@ select_or_switch_branch() {
         [[ -n "${seen[$b]:-}" ]] && continue
         seen["$b"]=1
         candidates+=("$b")
+        up="$(git -C "$repo_path" rev-parse --abbrev-ref "${b}@{upstream}" 2>/dev/null || true)"
+        if [[ -n "$up" ]]; then
+            cand_tags+=("${C_DIM}(跟踪 ${up})${C_RESET}")
+        elif [[ -n "${remote_by_short[$b]:-}" ]]; then
+            cand_tags+=("${C_DIM}(远端存在 ${remote_by_short[$b]})${C_RESET}")
+        else
+            cand_tags+=("${C_DIM}(仅本地)${C_RESET}")
+        fi
     done < <(git -C "$repo_path" branch --format='%(refname:short)' 2>/dev/null | sort)
 
-    while IFS= read -r b; do
-        [[ -n "$b" ]] || continue
-        [[ "$b" == "origin/HEAD" || "$b" == *"->"* ]] && continue
-        local short_b="${b#origin/}"
-        [[ "$short_b" == "HEAD" ]] && continue
-        [[ -n "${seen[$short_b]:-}" ]] && continue
-        seen["$short_b"]=1
-        candidates+=("origin/${short_b}")
+    while IFS= read -r rb; do
+        [[ -n "$rb" ]] || continue
+        [[ "$rb" == */HEAD || "$rb" == *"->"* ]] && continue
+        rshort="${rb#*/}"
+        [[ "$rshort" == "HEAD" ]] && continue
+        [[ -n "${seen[$rshort]:-}" ]] && continue
+        seen["$rshort"]=1
+        candidates+=("$rb")
+        cand_tags+=("${C_MAGENTA}(远端分支，切换将新建本地跟踪分支)${C_RESET}")
     done < <(git -C "$repo_path" branch -r --format='%(refname:short)' 2>/dev/null | sort)
+
+    local cur_up cur_up_tag=""
+    cur_up="$(git -C "$repo_path" rev-parse --abbrev-ref "${cur_br}@{upstream}" 2>/dev/null || true)"
+    if [[ -n "$cur_up" ]]; then
+        cur_up_tag=" ${C_DIM}(跟踪 ${cur_up})${C_RESET}"
+    elif [[ -n "${remote_by_short[$cur_br]:-}" ]]; then
+        cur_up_tag=" ${C_DIM}(远端存在 ${remote_by_short[$cur_br]})${C_RESET}"
+    fi
 
     ui_card_begin "${label} 分支确认"
     ui_kv "仓库路径:" "$repo_path"
-    ui_kv "当前分支:" "${C_BGREEN}${cur_br}${C_RESET} @ ${C_DIM}${cur_sha}${C_RESET} ${dirty_tag}"
-    printf '%s│%s  %s[0]%s 保持当前分支 ${C_BOLD}%s${C_RESET} (回车默认)\n' "$C_CYAN" "$C_RESET" "$C_BGREEN" "$C_RESET" "$cur_br"
+    ui_kv "当前分支:" "${C_BGREEN}${cur_br}${C_RESET} @ ${C_DIM}${cur_sha}${C_RESET}${cur_up_tag} ${dirty_tag}"
+    printf '%s│%s  %s[0]%s 保持当前分支 %s%s%s (回车默认)\n' "$C_CYAN" "$C_RESET" "$C_BGREEN" "$C_RESET" "$C_BOLD" "$cur_br" "$C_RESET"
     local i=1
-    for b in "${candidates[@]+"${candidates[@]}"}"; do
-        printf '%s│%s  %s[%d]%s 切换到 %s\n' "$C_CYAN" "$C_RESET" "$C_BCYAN" "$i" "$C_RESET" "$b"
+    for ((idx_b = 0; idx_b < ${#candidates[@]}; idx_b++)); do
+        b="${candidates[$idx_b]}"
+        printf '%s│%s  %s[%d]%s 切换到 %s %s\n' "$C_CYAN" "$C_RESET" "$C_BCYAN" "$i" "$C_RESET" "$b" "${cand_tags[$idx_b]}"
         i=$((i + 1))
     done
     ui_card_end
@@ -194,8 +224,8 @@ select_or_switch_branch() {
         local lfs_env=""
         [[ "$is_lfs" == "1" ]] && lfs_env="GIT_LFS_SKIP_SMUDGE=1 "
         local esc_target=""
-        if [[ "$target" == origin/* ]]; then
-            local local_name="${target#origin/}"
+        if git -C "$repo_path" show-ref --verify --quiet "refs/remotes/${target}"; then
+            local local_name="${target#*/}"
             printf -v esc_target '%q' "$local_name"
             local esc_remote=""
             printf -v esc_remote '%q' "$target"
@@ -572,16 +602,16 @@ if [[ "$SRC_MODE" != "git" ]]; then
             DO_COMMIT=0
         elif ask_yn "保持默认【对比基础镜像提取差异 + 自动 git commit】（含自动 LFS 兜底）？" "Y"; then
             DO_EXTRACT=1
-            local_gname="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config user.name 2>/dev/null || true")"
-            local_gemail="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config user.email 2>/dev/null || true")"
-            local_gsrc="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config --show-origin user.name 2>/dev/null | awk '{print \$1}' || true")"
+            # 严格仅读取数据仓本地 .git/config，禁止回退读取 ~/.gitconfig 防多人共用机器误用
+            local_gname="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config --local user.name 2>/dev/null || true")"
+            local_gemail="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config --local user.email 2>/dev/null || true")"
 
-            ui_card_begin "Git 提交身份核对（防多人共用构建机串身份）"
+            ui_card_begin "Git 提交身份核对（严格读取仓库本地 .git/config，不回退 ~/.gitconfig）"
             ui_kv "数据仓目录:" "$ROOTFS_REPO"
             ui_kv "目标分支:" "$local_rbranch"
             if [[ -n "$local_gname" && -n "$local_gemail" ]]; then
                 ui_kv "当前提交人:" "${C_BGREEN}${local_gname} <${local_gemail}>${C_RESET}"
-                ui_kv "配置来源:" "${local_gsrc:-default}"
+                ui_kv "配置来源:" "${ROOTFS_REPO}/.git/config (--local)"
                 printf '%s│%s  %s[1]%s 确认使用以上身份提交 (回车默认)\n' "$C_CYAN" "$C_RESET" "$C_BGREEN" "$C_RESET"
                 printf '%s│%s  %s[2]%s 临时指定本次提交人姓名与邮箱（仅作用于本次 commit，不改机器配置）\n' "$C_CYAN" "$C_RESET" "$C_BCYAN" "$C_RESET"
                 printf '%s│%s  %s[3]%s 仅提取差异、跳过 git commit (--no-commit)\n' "$C_CYAN" "$C_RESET" "$C_BYELLOW" "$C_RESET"
@@ -626,42 +656,11 @@ if [[ "$SRC_MODE" != "git" ]]; then
                     esac
                 done
             else
-                ui_card_line "${C_YELLOW}当前数据仓与全局均未配置 user.name / user.email！${C_RESET}"
-                printf '%s│%s  %s[1]%s 临时指定本次提交人姓名与邮箱（仅作用于本次 commit，不改机器配置）\n' "$C_CYAN" "$C_RESET" "$C_BGREEN" "$C_RESET"
-                printf '%s│%s  %s[2]%s 仅提取差异、跳过 git commit (--no-commit)\n' "$C_CYAN" "$C_RESET" "$C_BYELLOW" "$C_RESET"
-                printf '%s│%s  %s[3]%s 停止并退出 (默认)\n' "$C_CYAN" "$C_RESET" "$C_BRED" "$C_RESET"
+                ui_card_line "${C_BRED}错误：数据仓本地 .git/config 未配置 user.name / user.email（已禁止回退读取 ~/.gitconfig）！${C_RESET}"
+                ui_card_line "${C_DIM}可先执行: git -C '${ROOTFS_REPO}' config --local user.name '姓名' && git -C '${ROOTFS_REPO}' config --local user.email '邮箱'${C_RESET}"
                 ui_card_end
-                while :; do
-                    read -r -p "${C_BCYAN}?${C_RESET} 请选择 ${C_BOLD}[1/2/3]${C_RESET} (默认 3 停止): " id_act
-                    [[ -z "$id_act" ]] && id_act="3"
-                    case "$id_act" in
-                        1)
-                            read -r -p "${C_BCYAN}?${C_RESET} 请输入本次提交人姓名 (user.name): " tmp_name
-                            read -r -p "${C_BCYAN}?${C_RESET} 请输入本次提交人邮箱 (user.email): " tmp_email
-                            if [[ -z "$tmp_name" || -z "$tmp_email" ]]; then
-                                ui_warn "姓名与邮箱均不能为空。"
-                                continue
-                            fi
-                            DO_COMMIT=1
-                            GIT_AUTHOR_NAME_SET="$tmp_name"
-                            GIT_AUTHOR_EMAIL_SET="$tmp_email"
-                            GIT_AUTHOR_DISPLAY="${tmp_name} <${tmp_email}> (本次临时指定)"
-                            ui_ok "已设置本次临时提交身份: ${GIT_AUTHOR_DISPLAY}"
-                            break
-                            ;;
-                        2)
-                            DO_COMMIT=0
-                            GIT_AUTHOR_DISPLAY="跳过提交 (--no-commit)"
-                            break
-                            ;;
-                        3)
-                            exit 0
-                            ;;
-                        *)
-                            ui_warn "无效选项，请输入 1、2 或 3。"
-                            ;;
-                    esac
-                done
+                ui_err "因数据仓本地未配置 Git 提交身份，已阻断自动提交。"
+                exit 1
             fi
 
             if [[ $DO_COMMIT -eq 1 ]]; then

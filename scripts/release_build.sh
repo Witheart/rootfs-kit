@@ -546,29 +546,31 @@ preflight_git_repo() {
         g_name="$GIT_AUTHOR_NAME_OVERRIDE"
         g_src="本次临时指定"
     else
-        g_name="$(run_as_sdk_user "git -C '$REPO_DIR' config user.name 2>/dev/null || true")"
-        g_src="$(run_as_sdk_user "git -C '$REPO_DIR' config --show-origin user.name 2>/dev/null | awk '{print \$1}' || true")"
+        # 严格仅读取数据仓本地 .git/config，禁止回退读取 ~/.gitconfig 防多人共用机器误用
+        g_name="$(run_as_sdk_user "git -C '$REPO_DIR' config --local user.name 2>/dev/null || true")"
+        g_src="仓库本地 .git/config"
     fi
     if [[ -n "$GIT_AUTHOR_EMAIL_OVERRIDE" ]]; then
         g_email="$GIT_AUTHOR_EMAIL_OVERRIDE"
     else
-        g_email="$(run_as_sdk_user "git -C '$REPO_DIR' config user.email 2>/dev/null || true")"
+        g_email="$(run_as_sdk_user "git -C '$REPO_DIR' config --local user.email 2>/dev/null || true")"
     fi
 
     if [[ -z "$g_name" || -z "$g_email" ]]; then
         if [[ $AUTO_COMMIT -eq 1 ]]; then
             if [[ "$mode" == "strict" ]]; then
-                ui_err "数据仓未配置 Git user.name / user.email，无法自动提交！"
-                echo "  请先配置或通过 --git-author-name / --git-author-email 临时指定本次提交身份。" >&2
+                ui_err "数据仓本地 .git/config 未配置 user.name / user.email（已禁止回退读取 ~/.gitconfig），无法自动提交！"
+                echo "  请在数据仓配置: git -C '$REPO_DIR' config --local user.name 'YourName' && git -C '$REPO_DIR' config --local user.email 'you@example.com'" >&2
+                echo "  或通过 --git-author-name / --git-author-email 仅本次临时指定。" >&2
                 failed=1
             else
-                ui_warn "Git 身份未配置 (user.name/email 缺失)，正式自动提交会被拦截"
+                ui_warn "数据仓本地 .git/config 未配置 user.name/email（不回退 ~/.gitconfig），正式自动提交会报错"
             fi
         elif [[ "$mode" == "warn" ]]; then
-            ui_warn "数据仓尚未配置 git user.name/email（如需自动提交请先配置或临时指定）"
+            ui_warn "数据仓本地 .git/config 尚未配置 user.name/email（不回退 ~/.gitconfig）"
         fi
     elif [[ "$mode" == "warn" ]]; then
-        ui_ok "Git 提交身份: ${g_name} <${g_email}> (${g_src:-default})"
+        ui_ok "Git 提交身份: ${g_name} <${g_email}> (${g_src})"
     fi
 
     if [[ $AUTO_PUSH -eq 1 || "$mode" == "warn" ]]; then

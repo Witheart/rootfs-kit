@@ -239,7 +239,7 @@ flowchart TD
 
 ### 8.2 Git 身份确认、临时覆盖与远端凭据前置预检
 
-- 读取顺序：默认读取数据仓本地 `.git/config` 中的 `user.name` / `user.email`，未设置时回退到 `SDK_USER` 的 `~/.gitconfig`。
+- 读取规则：**严格仅读取数据仓本地 `.git/config`（`git config --local`）中的 `user.name` / `user.email`，禁止回退读取 `SDK_USER` 的 `~/.gitconfig`**；读不到直接报错阻断，防止多人共用构建机误用全局身份。
 - **多人共享构建机防误用**：向导展示当前将使用的 `user.name <user.email>` 及来源文件，要求用户明确确认；支持通过 `--git-author-name` / `--git-author-email` 仅在本次提交临时覆盖身份（底层使用 `git -c user.name=... -c user.email=... commit`，不污染机器共享配置）。
 - 在 `--dry-run`、向导确认前，以及正式构建开启自动提交/推送时，提前检测身份与远端 `ls-remote` 连通性，有问题 **1 秒内提前阻断**。
 
