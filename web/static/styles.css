@@ -188,6 +188,10 @@ code {
 .profile-tile:hover { border-color: var(--primary); transform: translateY(-1px); }
 .profile-tile-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .profile-tile-title { font-weight: 700; font-size: 15px; }
+.profile-tile-actions {
+  display: flex; justify-content: flex-end; gap: 6px;
+  margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06);
+}
 
 /* Badges */
 .badge {

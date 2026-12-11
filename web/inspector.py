@@ -579,6 +579,152 @@ class Inspector:
         prof["can_edit"] = can_edit_profile(prof, user) if user else False
         return prof
 
+    def _render_profile_content(
+        self,
+        params: Dict[str, Any],
+        profile_name: str,
+        owner: str,
+        existing: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[str, str]:
+        """Render a complete, bash-safe Profile .local.conf and return (content, rootfs_repo)."""
+        ex = existing or {}
+
+        def _s(key: str, ex_key: str, default: str = "") -> str:
+            if key in params and params[key] is not None:
+                return str(params[key]).strip()
+            return str(ex.get(ex_key, default) or default).strip()
+
+        def _b_int(key: str, ex_key: str, default: int = 0) -> int:
+            if key in params and params[key] is not None:
+                val = params[key]
+                if isinstance(val, bool):
+                    return 1 if val else 0
+                return 1 if str(val).strip() in ("1", "true", "True") else 0
+            return 1 if str(ex.get(ex_key, default)).strip() == "1" else 0
+
+        def _num(key: str, ex_key: str, default: int) -> int:
+            raw = params.get(key) if (key in params and params[key] is not None and str(params[key]).strip() != "") else ex.get(ex_key, default)
+            try:
+                v = int(str(raw).strip())
+                return v if v >= 0 else default
+            except Exception:
+                return default
+
+        def _lines(key: str, ex_key: str) -> List[str]:
+            if key in params and params[key] is not None:
+                val = params[key]
+                if isinstance(val, list):
+                    raw_lines = [str(x) for x in val]
+                else:
+                    raw_lines = str(val).splitlines()
+                cleaned = []
+                for ln in raw_lines:
+                    ln = ln.strip()
+                    if not ln or ln.startswith("#"):
+                        continue
+                    cleaned.append(ln)
+                return cleaned
+            return list(ex.get(ex_key, []) or [])
+
+        def _q(val: str) -> str:
+            escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+            return f'"{escaped}"'
+
+        visibility = _s("visibility", "visibility", "public").lower()
+        if visibility not in ("public", "private"):
+            raise ValueError("可见性必须为 public 或 private")
+
+        desc = _s("desc", "PROFILE_DESC", f"{profile_name} SDK 配置")
+        chip = _s("chip_family", "CHIP_FAMILY", "rk3588")
+        sdk_dir = _s("sdk_dir", "SDK_DIR", "")
+        sdk_user = _s("sdk_user", "SDK_USER", "")
+        rootfs_repo = _s("rootfs_repo", "ROOTFS_REPO", "")
+        sdk_rootfs_out = _s("sdk_rootfs_out", "SDK_ROOTFS_OUT", "")
+        sdk_kgit = _s("sdk_kernel_git_dir", "SDK_KERNEL_GIT_DIR", "")
+        sdk_update_img = _s("sdk_update_img_path", "SDK_UPDATE_IMG_PATH", "")
+        exp_kbranch = _s("expected_kernel_branch", "SDK_EXPECTED_KERNEL_BRANCH", "")
+        exp_rbranch = _s("expected_repo_branch", "ROOTFS_EXPECTED_BRANCH", "")
+
+        cmd_pre = _s("cmd_pre_build", "SDK_PRE_BUILD_CMD", "")
+        cmd_uboot = _s("cmd_uboot", "SDK_BUILD_UBOOT_CMD", "./build.sh uboot")
+        cmd_kernel = _s("cmd_kernel", "SDK_BUILD_KERNEL_CMD", "./build.sh kernel")
+        cmd_firmware = _s("cmd_firmware", "SDK_BUILD_FIRMWARE_CMD", "./build.sh firmware")
+        cmd_updateimg = _s("cmd_updateimg", "SDK_BUILD_UPDATEIMG_CMD", "./build.sh updateimg")
+        cmd_post = _s("cmd_post_updateimg", "SDK_POST_UPDATEIMG_CMD", "")
+
+        ko_branch_map = _lines("ko_sync_branch_map", "KO_SYNC_BRANCH_MAP")
+        ko_map = _lines("ko_sync_map", "KO_SYNC_MAP")
+        ko_strict = _b_int("ko_sync_strict", "KO_SYNC_STRICT", 0)
+
+        work_base = _s("work_base", "WORK_BASE", "/tmp/rootfs_kit_work") or "/tmp/rootfs_kit_work"
+        release_out = _s("release_out_dir", "RELEASE_OUT_DIR", "")
+        arch_upd = _b_int("archive_update_img", "ARCHIVE_UPDATE_IMG", 1)
+        arch_rfs = _b_int("archive_rootfs_img", "ARCHIVE_ROOTFS_IMG", 0)
+        warn_cnt = _num("archive_warn_count", "ARCHIVE_WARN_COUNT", 5)
+        warn_gb = _num("archive_warn_free_gb", "ARCHIVE_WARN_FREE_GB", 50)
+        lfs_mb = _num("lfs_auto_threshold_mb", "LFS_AUTO_THRESHOLD_MB", 2)
+
+        default_board = _s("default_board", "DEFAULT_BOARD", "")
+        board_ssh_opts = str(ex.get("BOARD_SSH_OPTS", "") or "").strip()
+        board_def_root = str(ex.get("BOARD_DEFAULT_ROOT", "") or "").strip()
+        board_san_mode = str(ex.get("BOARD_SANITIZE_MODE", "") or "").strip()
+
+        if sdk_dir and not sdk_rootfs_out:
+            sdk_rootfs_out = os.path.join(sdk_dir, "rockdev", "rootfs.ext4")
+        if sdk_dir and not sdk_update_img:
+            sdk_update_img = os.path.join(sdk_dir, "rockdev", "update.img")
+
+        def _fmt_array(var_name: str, items: List[str]) -> str:
+            if not items:
+                return f"{var_name}=(\n)\n"
+            inner = "".join(f"    {_q(x)}\n" for x in items)
+            return f"{var_name}=(\n{inner})\n"
+
+        extra_board_lines = ""
+        if default_board:
+            extra_board_lines += f"DEFAULT_BOARD={_q(default_board)}\n"
+        if board_ssh_opts:
+            extra_board_lines += f"BOARD_SSH_OPTS={_q(board_ssh_opts)}\n"
+        if board_def_root:
+            extra_board_lines += f"BOARD_DEFAULT_ROOT={_q(board_def_root)}\n"
+        if board_san_mode:
+            extra_board_lines += f"BOARD_SANITIZE_MODE={_q(board_san_mode)}\n"
+
+        content = (
+            f"# 由 Web 控制台维护 (归属: {owner or '公共共享'}, 可见性: {visibility})\n\n"
+            f"PROFILE_NAME={_q(profile_name)}\n"
+            f"PROFILE_DESC={_q(desc)}\n"
+            f"CHIP_FAMILY={_q(chip)}\n"
+            f"PROFILE_VISIBILITY={_q(visibility)}\n"
+            f"PROFILE_OWNER={_q(owner)}\n\n"
+            f"SDK_DIR={_q(sdk_dir)}\n"
+            f"SDK_USER={_q(sdk_user)}\n"
+            f"ROOTFS_REPO={_q(rootfs_repo)}\n"
+            f"SDK_ROOTFS_OUT={_q(sdk_rootfs_out)}\n"
+            f"SDK_KERNEL_GIT_DIR={_q(sdk_kgit)}\n"
+            f"SDK_UPDATE_IMG_PATH={_q(sdk_update_img)}\n\n"
+            f"SDK_EXPECTED_KERNEL_BRANCH={_q(exp_kbranch)}\n"
+            f"ROOTFS_EXPECTED_BRANCH={_q(exp_rbranch)}\n\n"
+            f"SDK_PRE_BUILD_CMD={_q(cmd_pre)}\n"
+            f"SDK_BUILD_UBOOT_CMD={_q(cmd_uboot)}\n"
+            f"SDK_BUILD_KERNEL_CMD={_q(cmd_kernel)}\n"
+            f"SDK_BUILD_FIRMWARE_CMD={_q(cmd_firmware)}\n"
+            f"SDK_BUILD_UPDATEIMG_CMD={_q(cmd_updateimg)}\n"
+            f"SDK_POST_UPDATEIMG_CMD={_q(cmd_post)}\n\n"
+            + _fmt_array("KO_SYNC_BRANCH_MAP", ko_branch_map)
+            + _fmt_array("KO_SYNC_MAP", ko_map)
+            + f"KO_SYNC_STRICT={ko_strict}\n\n"
+            + f"WORK_BASE={_q(work_base)}\n"
+            + f"RELEASE_OUT_DIR={_q(release_out)}\n"
+            + f"ARCHIVE_UPDATE_IMG={arch_upd}\n"
+            + f"ARCHIVE_ROOTFS_IMG={arch_rfs}\n"
+            + f"ARCHIVE_WARN_COUNT={warn_cnt}\n"
+            + f"ARCHIVE_WARN_FREE_GB={warn_gb}\n"
+            + f"LFS_AUTO_THRESHOLD_MB={lfs_mb}\n"
+            + extra_board_lines
+        )
+        return content, rootfs_repo
+
     def create_profile(self, params: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
         raw_name = str(params.get("name") or "").strip()
         clean = re.sub(r"\.local\.conf$", "", raw_name, flags=re.I)
@@ -591,72 +737,46 @@ class Inspector:
         if target_path.exists():
             raise ValueError(f"Profile 文件已存在: {fname}，请更换名称或直接编辑已有配置")
 
-        visibility = str(params.get("visibility") or "public").strip().lower()
-        if visibility not in ("public", "private"):
-            raise ValueError("可见性必须为 public 或 private")
-
-        desc = str(params.get("desc") or f"{clean} SDK 配置").strip()
-        chip = str(params.get("chip_family") or "rk3588").strip()
-        sdk_dir = str(params.get("sdk_dir") or "").strip()
-        sdk_user = str(params.get("sdk_user") or "").strip()
-        rootfs_repo = str(params.get("rootfs_repo") or "").strip()
-        sdk_rootfs_out = str(params.get("sdk_rootfs_out") or "").strip()
-        sdk_kgit = str(params.get("sdk_kernel_git_dir") or "").strip()
-        sdk_update_img = str(params.get("sdk_update_img_path") or "").strip()
-        release_out = str(params.get("release_out_dir") or "").strip()
-        cmd_uboot = str(params.get("cmd_uboot") if params.get("cmd_uboot") is not None else "./build.sh uboot").strip()
-        cmd_kernel = str(params.get("cmd_kernel") if params.get("cmd_kernel") is not None else "./build.sh kernel").strip()
-        cmd_firmware = str(params.get("cmd_firmware") if params.get("cmd_firmware") is not None else "./build.sh firmware").strip()
-        cmd_updateimg = str(params.get("cmd_updateimg") if params.get("cmd_updateimg") is not None else "./build.sh updateimg").strip()
-
-        def _q(val: str) -> str:
-            escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
-            return f'"{escaped}"'
-
-        if sdk_dir and not sdk_rootfs_out:
-            sdk_rootfs_out = os.path.join(sdk_dir, "rockdev", "rootfs.ext4")
-        if sdk_dir and not sdk_update_img:
-            sdk_update_img = os.path.join(sdk_dir, "rockdev", "update.img")
-
         owner = user["username"]
-        content = (
-            f"# 由 Web 控制台创建 (创建者: {owner}, 可见性: {visibility})\n\n"
-            f"PROFILE_NAME={_q(clean)}\n"
-            f"PROFILE_DESC={_q(desc)}\n"
-            f"CHIP_FAMILY={_q(chip)}\n"
-            f"PROFILE_VISIBILITY={_q(visibility)}\n"
-            f"PROFILE_OWNER={_q(owner)}\n\n"
-            f"SDK_DIR={_q(sdk_dir)}\n"
-            f"SDK_USER={_q(sdk_user)}\n"
-            f"ROOTFS_REPO={_q(rootfs_repo)}\n"
-            f"SDK_ROOTFS_OUT={_q(sdk_rootfs_out)}\n"
-            f"SDK_KERNEL_GIT_DIR={_q(sdk_kgit)}\n"
-            f"SDK_UPDATE_IMG_PATH={_q(sdk_update_img)}\n\n"
-            f"SDK_BUILD_UBOOT_CMD={_q(cmd_uboot)}\n"
-            f"SDK_BUILD_KERNEL_CMD={_q(cmd_kernel)}\n"
-            f"SDK_BUILD_FIRMWARE_CMD={_q(cmd_firmware)}\n"
-            f"SDK_BUILD_UPDATEIMG_CMD={_q(cmd_updateimg)}\n\n"
-            f"KO_SYNC_BRANCH_MAP=(\n)\n"
-            f"KO_SYNC_MAP=(\n)\n"
-            f"KO_SYNC_STRICT=0\n\n"
-            f"WORK_BASE=\"/tmp/rootfs_kit_work\"\n"
-            f"RELEASE_OUT_DIR={_q(release_out)}\n"
-            f"ARCHIVE_UPDATE_IMG=1\n"
-            f"ARCHIVE_ROOTFS_IMG=0\n"
-            f"ARCHIVE_WARN_COUNT=5\n"
-            f"ARCHIVE_WARN_FREE_GB=50\n"
-            f"LFS_AUTO_THRESHOLD_MB=2\n"
-        )
-
+        content, rootfs_repo = self._render_profile_content(params, profile_name=clean, owner=owner, existing=None)
         self.write_config_file(f"profile:{fname}", content, user=user, allow_create=True)
         prof = self.get_profile(fname, user=user)
         refs = self.check_repo_references(rootfs_repo, viewer_username=owner, exclude_profile_id=fname) if rootfs_repo else []
         return {"profile": prof, "repo_references": refs}
 
+    def update_profile(self, profile_id: str, params: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+        existing = self.get_profile(profile_id, user=user)
+        if not can_edit_profile(existing, user):
+            raise PermissionError("无权编辑该 Profile（仅创建者或管理员可编辑公开 Profile，私有 Profile 仅创建者可编辑）")
+
+        new_vis = str(params.get("visibility") or existing.get("visibility", "public")).strip().lower()
+        owner = existing.get("owner", "")
+        if new_vis == "private" and not owner:
+            # Converting a shared ownerless profile to private assigns ownership to the current editor
+            owner = user["username"]
+
+        profile_name = str(params.get("name") or existing.get("PROFILE_NAME") or "").strip()
+        if not profile_name or any(c in profile_name for c in ("\n", "\r", "/", "\\", "`", "$")):
+            raise ValueError("Profile 显示名称非法")
+
+        content, rootfs_repo = self._render_profile_content(params, profile_name=profile_name, owner=owner, existing=existing)
+        wres = self.write_config_file(f"profile:{profile_id}", content, user=user, allow_create=False)
+        prof = self.get_profile(profile_id, user=user)
+        refs = self.check_repo_references(rootfs_repo, viewer_username=user["username"], exclude_profile_id=profile_id) if rootfs_repo else []
+        return {"profile": prof, "repo_references": refs, "backup_path": wres.get("backup_path", "")}
+
     def delete_profile(self, profile_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         prof = self.get_profile(profile_id, user=user)
         if not can_edit_profile(prof, user):
             raise PermissionError("无权删除该 Profile（仅创建者或管理员可删除公开 Profile，私有 Profile 仅创建者可删除）")
+        if prof.get("SDK_DIR"):
+            lk = probe_resource_lock("sdk", prof["SDK_DIR"])
+            if lk and lk.get("PROFILE") == prof.get("PROFILE_NAME"):
+                raise RuntimeError("该 Profile 正在执行构建任务，请等待任务结束或中止后再删除")
+        if prof.get("ROOTFS_REPO"):
+            lk = probe_resource_lock("repo", prof["ROOTFS_REPO"])
+            if lk and lk.get("PROFILE") == prof.get("PROFILE_NAME"):
+                raise RuntimeError("该 Profile 正在占用数据仓执行任务，请等待任务结束或中止后再删除")
         path = Path(prof["file_path"])
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         bak = Path(f"{path}.bak.deleted_{stamp}")

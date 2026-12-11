@@ -180,6 +180,8 @@
                     <span>目标 Profile</span>
                     <select id="wiz-profile"></select>
                   </label>
+                  <button type="button" id="btn-wiz-edit-profile" class="btn btn-secondary btn-sm hidden">GUI 编辑</button>
+                  <button type="button" id="btn-wiz-del-profile" class="btn btn-danger btn-sm hidden">删除</button>
                 </div>
                 <div id="wiz-profile-meta" class="meta-strip"></div>
                 <div id="wiz-repo-ref-warn" class="alert alert-warn mt-8 hidden"></div>
@@ -597,6 +599,7 @@
                   <div id="cfg-cur-path" class="small mono muted"></div>
                 </div>
                 <div class="header-actions">
+                  <button id="btn-gui-edit-cfg" class="btn btn-secondary btn-sm hidden">GUI 表单编辑</button>
                   <button id="btn-del-profile-cfg" class="btn btn-danger btn-sm hidden">删除此 Profile</button>
                   <button id="btn-save-cfg" class="btn btn-primary btn-sm hidden">校验并保存 (bash -n)</button>
                 </div>
@@ -675,72 +678,119 @@
     </main>
   </div>
 
-  <!-- 新建 Profile 模态框 -->
+  <!-- 新建 / GUI 编辑 Profile 模态框 -->
   <div id="new-profile-modal" class="modal-overlay hidden">
-    <div class="modal-card" style="max-width:680px;max-height:90vh;overflow-y:auto">
+    <div class="modal-card" style="max-width:740px;max-height:92vh;overflow-y:auto">
       <div class="modal-header">
         <div>
-          <span class="badge badge-info">SDK Profile</span>
-          <h3 class="mt-4">新建 SDK Profile 配置</h3>
+          <span id="np-badge" class="badge badge-info">新建 SDK Profile</span>
+          <h3 id="np-title" class="mt-4">新建 SDK Profile 配置</h3>
+          <div id="np-file-hint" class="small mono muted mt-4 hidden"></div>
         </div>
         <button id="np-close" class="btn btn-ghost btn-sm">取消</button>
       </div>
       <form id="np-form" class="modal-body form-stack">
         <div class="grid-2">
           <label class="field">
-            <span>Profile 名称 *（生成 profiles/&lt;名称&gt;.local.conf）</span>
+            <span id="np-name-label">Profile 名称 *（生成 profiles/&lt;名称&gt;.local.conf）</span>
             <input type="text" id="np-name" required placeholder="例如 rk3588-mydev" />
           </label>
           <label class="field">
-            <span>芯片平台</span>
+            <span>芯片平台 (CHIP_FAMILY)</span>
             <input type="text" id="np-chip" value="rk3588" placeholder="rk3588 / rk3568" />
           </label>
         </div>
         <div class="grid-2">
           <label class="field">
-            <span>中文说明</span>
+            <span>中文说明 (PROFILE_DESC)</span>
             <input type="text" id="np-desc" placeholder="例如 客户A RK3588 开发副本" />
           </label>
           <label class="field">
-            <span>可见性 *</span>
+            <span>可见性 * (PROFILE_VISIBILITY)</span>
             <select id="np-visibility">
               <option value="public">公开（团队所有账号可见）</option>
               <option value="private">私有（仅自己可见，不对其他账号显示）</option>
             </select>
           </label>
         </div>
-        <label class="field">
-          <span>SDK 根目录 (SDK_DIR，留空为无 SDK 独立模式)</span>
-          <input type="text" id="np-sdk-dir" placeholder="例如 /path/to/RK3588_linux_5.10.160" />
-        </label>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>SDK 根目录 (SDK_DIR，留空为无 SDK 独立模式)</span>
+            <input type="text" id="np-sdk-dir" placeholder="例如 /path/to/RK3588_linux_5.10.160" />
+          </label>
+          <label class="field">
+            <span>SDK 执行用户 (SDK_USER，留空默认宿主机构建用户)</span>
+            <input type="text" id="np-sdk-user" placeholder="留空自动使用宿主机默认构建用户" />
+          </label>
+        </div>
+
         <label class="field">
           <span>根文件系统 Git 数据仓目录 (ROOTFS_REPO)</span>
           <input type="text" id="np-rootfs-repo" placeholder="例如 /path/to/RK3588_rootfs" />
         </label>
         <div id="np-repo-ref-warn" class="alert alert-warn hidden"></div>
+
         <div class="grid-2">
           <label class="field">
-            <span>rootfs 输出路径（留空默认 &lt;SDK_DIR&gt;/rockdev/rootfs.ext4）</span>
-            <input type="text" id="np-rootfs-out" placeholder="可留空自动推导" />
+            <span>rootfs 输出路径 (SDK_ROOTFS_OUT)</span>
+            <input type="text" id="np-rootfs-out" placeholder="留空默认 &lt;SDK_DIR&gt;/rockdev/rootfs.ext4" />
           </label>
           <label class="field">
             <span>发布归档目录 (RELEASE_OUT_DIR)</span>
-            <input type="text" id="np-release-dir" placeholder="可留空默认工具仓 out/" />
+            <input type="text" id="np-release-dir" placeholder="留空默认工具仓 out/" />
           </label>
         </div>
-        <details class="advanced-box">
-          <summary>SDK 编译命令配置（默认 Rockchip ./build.sh）</summary>
-          <div class="advanced-body grid-2">
-            <label class="field"><span>U-Boot 命令</span><input type="text" id="np-cmd-uboot" value="./build.sh uboot" /></label>
-            <label class="field"><span>Kernel 命令</span><input type="text" id="np-cmd-kernel" value="./build.sh kernel" /></label>
-            <label class="field"><span>firmware 命令</span><input type="text" id="np-cmd-firmware" value="./build.sh firmware" /></label>
-            <label class="field"><span>updateimg 命令</span><input type="text" id="np-cmd-updateimg" value="./build.sh updateimg" /></label>
+
+        <details id="np-ko-details" class="advanced-box">
+          <summary>.ko 内核模块同步规则（支持按分支区分与默认回退，每行一条）</summary>
+          <div class="advanced-body form-stack">
+            <label class="field">
+              <span>按 Git 分支匹配规则 (KO_SYNC_BRANCH_MAP，每行一条：<code>kernel:分支通配 => 源:目标</code> 或 <code>NONE</code>)</span>
+              <textarea id="np-ko-branch-map" class="code-editor" rows="4" spellcheck="false" placeholder="例如:&#10;kernel:branch-brcm* => kernel/drivers/.../brcmutil.ko:/root/brcmutil.ko&#10;kernel:*no-wifi* => NONE"></textarea>
+            </label>
+            <label class="field">
+              <span>默认回退规则 (KO_SYNC_MAP，每行一条：<code>源路径或通配符:目标绝对路径或目录/</code>)</span>
+              <textarea id="np-ko-map" class="code-editor" rows="4" spellcheck="false" placeholder="例如:&#10;kernel/drivers/net/wireless/.../brcmutil.ko:/root/brcmutil.ko"></textarea>
+            </label>
+            <label class="inline-check">
+              <input type="checkbox" id="np-ko-strict" />
+              <span>严格校验模式 (KO_SYNC_STRICT=1)：源 .ko 缺失或通配符无匹配时直接中止构建</span>
+            </label>
           </div>
         </details>
+
+        <details id="np-cmd-details" class="advanced-box">
+          <summary>SDK 编译命令、分支强校验与高级路径配置</summary>
+          <div class="advanced-body form-stack">
+            <div class="grid-2">
+              <label class="field"><span>U-Boot 命令</span><input type="text" id="np-cmd-uboot" value="./build.sh uboot" /></label>
+              <label class="field"><span>Kernel 命令</span><input type="text" id="np-cmd-kernel" value="./build.sh kernel" /></label>
+              <label class="field"><span>firmware 命令</span><input type="text" id="np-cmd-firmware" value="./build.sh firmware" /></label>
+              <label class="field"><span>updateimg 命令</span><input type="text" id="np-cmd-updateimg" value="./build.sh updateimg" /></label>
+              <label class="field"><span>预置命令 (SDK_PRE_BUILD_CMD，可选)</span><input type="text" id="np-cmd-pre" placeholder="例如切换 BoardConfig" /></label>
+              <label class="field"><span>后置命令 (SDK_POST_UPDATEIMG_CMD，可选)</span><input type="text" id="np-cmd-post" placeholder="全量包生成后执行" /></label>
+            </div>
+            <div class="grid-2">
+              <label class="field"><span>Kernel Git 目录（留空默认 &lt;SDK_DIR&gt;/kernel）</span><input type="text" id="np-kgit-dir" /></label>
+              <label class="field"><span>全量包路径（留空默认 &lt;SDK_DIR&gt;/rockdev/update.img）</span><input type="text" id="np-update-img" /></label>
+              <label class="field"><span>Kernel 期望分支强校验（可选，留空不校验）</span><input type="text" id="np-exp-kbranch" /></label>
+              <label class="field"><span>数据仓期望分支强校验（可选，留空不校验）</span><input type="text" id="np-exp-rbranch" /></label>
+              <label class="field"><span>临时工作区 (WORK_BASE)</span><input type="text" id="np-work-base" value="/tmp/rootfs_kit_work" /></label>
+              <label class="field"><span>自动 LFS 保护阈值 (MB)</span><input type="text" id="np-lfs-mb" value="2" /></label>
+            </div>
+          </div>
+        </details>
+
         <div id="np-error" class="alert alert-danger hidden"></div>
-        <div class="inline-action" style="justify-content:flex-end">
-          <button type="button" id="np-cancel-btn" class="btn btn-ghost">取消</button>
-          <button type="submit" class="btn btn-primary">创建并进入向导</button>
+        <div class="inline-action" style="justify-content:space-between">
+          <div>
+            <button type="button" id="np-delete-btn" class="btn btn-danger hidden">删除此 Profile</button>
+          </div>
+          <div class="inline-action">
+            <button type="button" id="np-cancel-btn" class="btn btn-ghost">取消</button>
+            <button type="submit" id="np-submit-btn" class="btn btn-primary">创建并进入向导</button>
+          </div>
         </div>
       </form>
     </div>

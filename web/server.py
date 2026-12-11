@@ -402,6 +402,21 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"configs": self.ctx.inspector.list_editable_configs(user=user)})
                 return
 
+            m = re.match(r"^/api/profiles/([^/]+)$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                res = self.ctx.inspector.update_profile(pid, body, user=user)
+                self.ctx.audit.log(
+                    user["username"],
+                    user["role"],
+                    self._client_ip(),
+                    "profile.update",
+                    {"profile": pid, "visibility": res["profile"]["visibility"], "backup": res.get("backup_path", "")},
+                )
+                self._send_json(200, res)
+                return
+
             if path == "/api/configs/file":
                 key = qs.get("key", [""])[0]
                 self._send_json(200, self.ctx.inspector.read_config_file(key, user=user))
@@ -616,6 +631,21 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "user": updated})
                 return
 
+            m = re.match(r"^/api/profiles/([^/]+)$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                res = self.ctx.inspector.update_profile(pid, body, user=user)
+                self.ctx.audit.log(
+                    user["username"],
+                    user["role"],
+                    self._client_ip(),
+                    "profile.update",
+                    {"profile": pid, "visibility": res["profile"]["visibility"], "backup": res.get("backup_path", "")},
+                )
+                self._send_json(200, res)
+                return
+
             if path == "/api/configs/file":
                 body = self._read_json()
                 key = str(body.get("key") or "")
@@ -671,6 +701,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": str(exc)})
         except PermissionError as exc:
             self._send_json(403, {"error": str(exc)})
+        except RuntimeError as exc:
+            self._send_json(409, {"error": str(exc)})
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})
         except Exception as exc:

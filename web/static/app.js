@@ -15,6 +15,7 @@
     eventSource: null,
     configs: [],
     selectedConfigKey: null,
+    editingProfileId: null,
     dashboardTimer: null,
   };
 
@@ -373,6 +374,11 @@
                 ${p.owner ? ` · 归属: ${escHtml(p.owner)}` : ''}
               </div>
               ${sharedOthers ? `<div class="mt-4"><span class="badge badge-warn">⚠ 根文件仓库同时被 ${sharedOthers} 个其他账号/配置引用</span></div>` : ''}
+              ${p.can_edit ? `
+                <div class="profile-tile-actions">
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="event.stopPropagation();window._editProfileGui('${escHtml(p.id)}')">GUI 编辑</button>
+                  <button type="button" class="btn btn-danger btn-xs" onclick="event.stopPropagation();window._deleteProfile('${escHtml(p.id)}','${escHtml(p.PROFILE_NAME)}')">删除</button>
+                </div>` : ''}
             </div>`;
         }).join('')
         : '<div class="card-body muted">当前没有可见的 SDK Profile，点击右上角“+ 新建 Profile”即可创建。</div>';
@@ -563,24 +569,144 @@
   });
 
   function openNewProfileModal() {
+    state.editingProfileId = null;
     $('np-form').reset();
+    $('np-badge').textContent = '新建 SDK Profile';
+    $('np-badge').className = 'badge badge-info';
+    $('np-title').textContent = '新建 SDK Profile 配置';
+    $('np-file-hint').classList.add('hidden');
+    $('np-name-label').innerHTML = 'Profile 名称 *（生成 profiles/&lt;名称&gt;.local.conf）';
+    $('np-submit-btn').textContent = '创建并进入向导';
+    $('np-delete-btn').classList.add('hidden');
+
     $('np-chip').value = 'rk3588';
     $('np-visibility').value = 'public';
     $('np-cmd-uboot').value = './build.sh uboot';
     $('np-cmd-kernel').value = './build.sh kernel';
     $('np-cmd-firmware').value = './build.sh firmware';
     $('np-cmd-updateimg').value = './build.sh updateimg';
+    $('np-work-base').value = '/tmp/rootfs_kit_work';
+    $('np-lfs-mb').value = '2';
+    $('np-ko-strict').checked = false;
+    $('np-ko-details').open = false;
+    $('np-cmd-details').open = false;
     $('np-repo-ref-warn').classList.add('hidden');
     $('np-error').classList.add('hidden');
     $('new-profile-modal').classList.remove('hidden');
     setTimeout(() => $('np-name').focus(), 40);
   }
 
+  async function openEditProfileModal(profileId) {
+    try {
+      const detail = await api(`/api/profiles/${encodeURIComponent(profileId)}/detail`);
+      const p = detail.profile;
+      if (!p.can_edit) {
+        showToast('无权编辑该 Profile（仅创建者或管理员可编辑）', 'err');
+        return;
+      }
+      state.editingProfileId = profileId;
+      $('np-form').reset();
+      $('np-badge').textContent = p.visibility === 'private' ? '编辑私有 Profile' : '编辑公开 Profile';
+      $('np-badge').className = `badge ${p.visibility === 'private' ? 'badge-private' : 'badge-info'}`;
+      $('np-title').textContent = `GUI 编辑 Profile：${p.PROFILE_NAME}`;
+      $('np-file-hint').textContent = `配置文件: profiles/${p.file_name}（保存前自动 bash -n 校验并备份旧文件）`;
+      $('np-file-hint').classList.remove('hidden');
+      $('np-name-label').textContent = 'Profile 显示名称 * (PROFILE_NAME)';
+      $('np-submit-btn').textContent = '保存修改';
+      $('np-delete-btn').classList.remove('hidden');
+
+      $('np-name').value = p.PROFILE_NAME || '';
+      $('np-chip').value = p.CHIP_FAMILY || '';
+      $('np-desc').value = p.PROFILE_DESC || '';
+      $('np-visibility').value = p.visibility || 'public';
+      $('np-sdk-dir').value = p.SDK_DIR || '';
+      $('np-sdk-user').value = p.SDK_USER || '';
+      $('np-rootfs-repo').value = p.ROOTFS_REPO || '';
+      $('np-rootfs-out').value = p.SDK_ROOTFS_OUT || '';
+      $('np-release-dir').value = p.RELEASE_OUT_DIR || '';
+      $('np-ko-branch-map').value = (p.KO_SYNC_BRANCH_MAP || []).join('\n');
+      $('np-ko-map').value = (p.KO_SYNC_MAP || []).join('\n');
+      $('np-ko-strict').checked = String(p.KO_SYNC_STRICT || '0') === '1';
+
+      $('np-cmd-uboot').value = p.SDK_BUILD_UBOOT_CMD || '';
+      $('np-cmd-kernel').value = p.SDK_BUILD_KERNEL_CMD || '';
+      $('np-cmd-firmware').value = p.SDK_BUILD_FIRMWARE_CMD || '';
+      $('np-cmd-updateimg').value = p.SDK_BUILD_UPDATEIMG_CMD || '';
+      $('np-cmd-pre').value = p.SDK_PRE_BUILD_CMD || '';
+      $('np-cmd-post').value = p.SDK_POST_UPDATEIMG_CMD || '';
+      $('np-kgit-dir').value = p.SDK_KERNEL_GIT_DIR || '';
+      $('np-update-img').value = p.SDK_UPDATE_IMG_PATH || '';
+      $('np-exp-kbranch').value = p.SDK_EXPECTED_KERNEL_BRANCH || '';
+      $('np-exp-rbranch').value = p.ROOTFS_EXPECTED_BRANCH || '';
+      $('np-work-base').value = p.WORK_BASE || '/tmp/rootfs_kit_work';
+      $('np-lfs-mb').value = p.LFS_AUTO_THRESHOLD_MB || '2';
+
+      $('np-ko-details').open = Boolean((p.KO_SYNC_BRANCH_MAP || []).length || (p.KO_SYNC_MAP || []).length);
+      $('np-cmd-details').open = false;
+      $('np-error').classList.add('hidden');
+      const refHtml = formatRepoRefWarning(detail.repo_references || []);
+      if (refHtml) {
+        $('np-repo-ref-warn').innerHTML = refHtml;
+        $('np-repo-ref-warn').classList.remove('hidden');
+      } else {
+        $('np-repo-ref-warn').classList.add('hidden');
+      }
+      $('new-profile-modal').classList.remove('hidden');
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  async function deleteProfileWithConfirm(profileId, displayName) {
+    if (!confirm(`确定要删除 Profile "${displayName || profileId}" (${profileId}) 吗？\n删除后原配置文件会自动备份为 .bak.deleted_* 以便必要时手工恢复。`)) {
+      return false;
+    }
+    try {
+      await api(`/api/profiles/${encodeURIComponent(profileId)}`, { method: 'DELETE' });
+      showToast(`已删除 Profile: ${displayName || profileId}`);
+      $('new-profile-modal').classList.add('hidden');
+      state.editingProfileId = null;
+      if (state.selectedConfigKey === `profile:${profileId}`) {
+        state.selectedConfigKey = null;
+      }
+      state.profiles = [];
+      if ($('view-dashboard').classList.contains('active')) await loadDashboard(true);
+      if ($('view-wizard').classList.contains('active')) await initWizard();
+      if ($('view-configs').classList.contains('active')) await loadConfigsAndAdmin();
+      return true;
+    } catch (err) {
+      showToast(err.message, 'err');
+      return false;
+    }
+  }
+
+  window._editProfileGui = (profileId) => openEditProfileModal(profileId);
+  window._deleteProfile = (profileId, name) => deleteProfileWithConfirm(profileId, name);
+
   $('btn-dash-new-profile').addEventListener('click', openNewProfileModal);
   $('btn-wiz-new-profile').addEventListener('click', openNewProfileModal);
   $('btn-new-profile-cfg').addEventListener('click', openNewProfileModal);
   $('np-close').addEventListener('click', () => $('new-profile-modal').classList.add('hidden'));
   $('np-cancel-btn').addEventListener('click', () => $('new-profile-modal').classList.add('hidden'));
+  $('np-delete-btn').addEventListener('click', () => {
+    if (state.editingProfileId) {
+      deleteProfileWithConfirm(state.editingProfileId, $('np-name').value.trim() || state.editingProfileId);
+    }
+  });
+  $('btn-wiz-edit-profile').addEventListener('click', () => {
+    if ($('wiz-profile').value) openEditProfileModal($('wiz-profile').value);
+  });
+  $('btn-wiz-del-profile').addEventListener('click', () => {
+    const pid = $('wiz-profile').value;
+    if (!pid) return;
+    const p = state.profiles.find((x) => x.id === pid);
+    deleteProfileWithConfirm(pid, p ? p.PROFILE_NAME : pid);
+  });
+  $('btn-gui-edit-cfg').addEventListener('click', () => {
+    if (state.selectedConfigKey && state.selectedConfigKey.startsWith('profile:')) {
+      openEditProfileModal(state.selectedConfigKey.slice('profile:'.length));
+    }
+  });
 
   async function checkNewProfileRepoRef() {
     const repo = $('np-rootfs-repo').value.trim();
@@ -590,7 +716,11 @@
       return;
     }
     try {
-      const res = await api(`/api/repo-references?path=${encodeURIComponent(repo)}`);
+      let url = `/api/repo-references?path=${encodeURIComponent(repo)}`;
+      if (state.editingProfileId) {
+        url += `&exclude=${encodeURIComponent(state.editingProfileId)}`;
+      }
+      const res = await api(url);
       const html = formatRepoRefWarning(res.references || []);
       if (html) {
         warnEl.innerHTML = html;
@@ -609,40 +739,65 @@
     e.preventDefault();
     const errEl = $('np-error');
     errEl.classList.add('hidden');
+    const body = {
+      name: $('np-name').value.trim(),
+      desc: $('np-desc').value.trim(),
+      chip_family: $('np-chip').value.trim(),
+      visibility: $('np-visibility').value,
+      sdk_dir: $('np-sdk-dir').value.trim(),
+      sdk_user: $('np-sdk-user').value.trim(),
+      rootfs_repo: $('np-rootfs-repo').value.trim(),
+      sdk_rootfs_out: $('np-rootfs-out').value.trim(),
+      sdk_kernel_git_dir: $('np-kgit-dir').value.trim(),
+      sdk_update_img_path: $('np-update-img').value.trim(),
+      release_out_dir: $('np-release-dir').value.trim(),
+      expected_kernel_branch: $('np-exp-kbranch').value.trim(),
+      expected_repo_branch: $('np-exp-rbranch').value.trim(),
+      cmd_pre_build: $('np-cmd-pre').value.trim(),
+      cmd_uboot: $('np-cmd-uboot').value.trim(),
+      cmd_kernel: $('np-cmd-kernel').value.trim(),
+      cmd_firmware: $('np-cmd-firmware').value.trim(),
+      cmd_updateimg: $('np-cmd-updateimg').value.trim(),
+      cmd_post_updateimg: $('np-cmd-post').value.trim(),
+      ko_sync_branch_map: $('np-ko-branch-map').value,
+      ko_sync_map: $('np-ko-map').value,
+      ko_sync_strict: $('np-ko-strict').checked,
+      work_base: $('np-work-base').value.trim(),
+      lfs_auto_threshold_mb: $('np-lfs-mb').value.trim(),
+    };
+
     try {
-      const res = await api('/api/profiles', {
-        method: 'POST',
-        body: {
-          name: $('np-name').value.trim(),
-          desc: $('np-desc').value.trim(),
-          chip_family: $('np-chip').value.trim(),
-          visibility: $('np-visibility').value,
-          sdk_dir: $('np-sdk-dir').value.trim(),
-          rootfs_repo: $('np-rootfs-repo').value.trim(),
-          sdk_rootfs_out: $('np-rootfs-out').value.trim(),
-          release_out_dir: $('np-release-dir').value.trim(),
-          cmd_uboot: $('np-cmd-uboot').value.trim(),
-          cmd_kernel: $('np-cmd-kernel').value.trim(),
-          cmd_firmware: $('np-cmd-firmware').value.trim(),
-          cmd_updateimg: $('np-cmd-updateimg').value.trim(),
-        },
-      });
+      const isEdit = Boolean(state.editingProfileId);
+      const url = isEdit ? `/api/profiles/${encodeURIComponent(state.editingProfileId)}` : '/api/profiles';
+      const method = isEdit ? 'PUT' : 'POST';
+      const res = await api(url, { method, body });
       $('new-profile-modal').classList.add('hidden');
       const others = (res.repo_references || []).filter((r) => !r.same_owner);
+      const actionWord = isEdit ? '已保存修改' : '已创建 Profile';
       if (others.length) {
-        showToast(`已创建 Profile ${res.profile.PROFILE_NAME}（注意：其根文件仓库已被他人引用，请注意并发互斥）`, 'ok');
+        showToast(`${actionWord}: ${res.profile.PROFILE_NAME}（注意：其根文件仓库已被他人引用）`, 'ok');
       } else {
-        showToast(`已创建 Profile: ${res.profile.PROFILE_NAME}`);
+        showToast(`${actionWord}: ${res.profile.PROFILE_NAME}`);
       }
+      state.editingProfileId = null;
       state.profiles = [];
-      await loadDashboard(true);
-      switchView('wizard');
-      setTimeout(() => {
+      if ($('view-dashboard').classList.contains('active')) {
+        await loadDashboard(true);
+      }
+      if ($('view-configs').classList.contains('active')) {
+        await loadConfigsAndAdmin();
+        if (state.selectedConfigKey === `profile:${res.profile.id}`) {
+          await openConfigFile(state.selectedConfigKey);
+        }
+      }
+      if (!isEdit || $('view-wizard').classList.contains('active')) {
+        if (!isEdit) switchView('wizard');
+        await initWizard();
         if ($('wiz-profile')) {
           $('wiz-profile').value = res.profile.id;
-          loadWizardProfileDetail(res.profile.id);
+          await loadWizardProfileDetail(res.profile.id);
         }
-      }, 100);
+      }
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
@@ -733,6 +888,9 @@
       const p = detail.profile;
       const kg = detail.kernel_git;
       const rg = detail.repo_git;
+
+      $('btn-wiz-edit-profile').classList.toggle('hidden', !p.can_edit);
+      $('btn-wiz-del-profile').classList.toggle('hidden', !p.can_edit);
 
       const visLabel = p.visibility === 'private' ? '私有 (仅自己可见)' : '公开 (团队共享)';
       $('wiz-profile-meta').innerHTML = `
@@ -1314,9 +1472,11 @@
       $('cfg-cur-path').textContent = res.path || '';
       $('cfg-textarea').value = res.content || '';
       const canWrite = Boolean(res.writable);
+      const isProfileFile = key.startsWith('profile:');
       $('cfg-textarea').readOnly = !canWrite;
       $('btn-save-cfg').classList.toggle('hidden', !canWrite);
-      $('btn-del-profile-cfg').classList.toggle('hidden', !(canWrite && key.startsWith('profile:')));
+      $('btn-gui-edit-cfg').classList.toggle('hidden', !(canWrite && isProfileFile));
+      $('btn-del-profile-cfg').classList.toggle('hidden', !(canWrite && isProfileFile));
       $('cfg-readonly-tip').classList.toggle('hidden', canWrite);
     } catch (err) {
       showToast(err.message, 'err');
