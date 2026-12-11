@@ -25,7 +25,7 @@ EVENT_MARKER = "@@RK_EVENT@@"
 
 STAGE_LABELS = {
     "init": "初始化与预检",
-    "backup_existing": "备份现网镜像",
+    "backup_existing": "备份旧镜像",
     "sdk_pre_build": "SDK 预置钩子",
     "build_uboot": "编译 U-Boot",
     "build_kernel": "编译 Kernel",

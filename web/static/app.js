@@ -653,8 +653,8 @@
       build_kernel: $('wiz-build-kernel').checked,
       sync_ko: $('wiz-sync-ko').checked,
       force_no_ko: $('wiz-force-no-ko').checked,
-      skip_firmware: $('wiz-skip-firmware').checked,
-      skip_updateimg: $('wiz-skip-updateimg').checked,
+      skip_firmware: !$('wiz-build-firmware').checked,
+      skip_updateimg: !$('wiz-build-updateimg').checked,
       backup_existing: $('wiz-backup-existing').checked,
       archive_update: $('wiz-archive-update').checked,
       archive_rootfs: $('wiz-archive-rootfs').checked,
@@ -950,7 +950,7 @@
               <div class="job-title-row">
                 <strong>${escHtml(a.profile_name)} / <span class="mono">${escHtml(a.release)}</span></strong>
                 ${a.is_latest ? '<span class="badge badge-success">LATEST</span>' : ''}
-                ${a.is_backup ? '<span class="badge badge-warn">现网覆盖前备份</span>' : '<span class="badge badge-info">正式发布</span>'}
+                ${a.is_backup ? '<span class="badge badge-warn">覆盖前备份</span>' : '<span class="badge badge-info">正式发布</span>'}
               </div>
               <div class="mt-4">${escHtml(a.commit_message || '(无版本说明)')}</div>
               <div class="small muted mono mt-4">

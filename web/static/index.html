@@ -288,10 +288,24 @@
                     </div>
                   </label>
                   <label class="check-item">
+                    <input type="checkbox" id="wiz-build-firmware" checked />
+                    <div>
+                      <strong>重编 firmware</strong>
+                      <span>执行 Profile 的 SDK_BUILD_FIRMWARE_CMD（取消勾选则跳过）</span>
+                    </div>
+                  </label>
+                  <label class="check-item">
+                    <input type="checkbox" id="wiz-build-updateimg" checked />
+                    <div>
+                      <strong>重编 updateimg</strong>
+                      <span>执行 Profile 的 SDK_BUILD_UPDATEIMG_CMD 生成全量包（取消勾选则跳过）</span>
+                    </div>
+                  </label>
+                  <label class="check-item">
                     <input type="checkbox" id="wiz-backup-existing" checked />
                     <div>
-                      <strong>覆盖前备份现网镜像</strong>
-                      <span>自动备份现有 rockdev 镜像到 pre_backup_*</span>
+                      <strong>备份旧镜像</strong>
+                      <span>覆盖前先把 rockdev 已有镜像拷一份到 pre_backup_*</span>
                     </div>
                   </label>
                   <label class="check-item">
@@ -344,17 +358,9 @@
                 </div>
 
                 <details class="advanced-box mt-12">
-                  <summary>高级选项（跳过固件/全量包、覆盖输出路径、快速差异提取）</summary>
+                  <summary>高级选项（自定义输出路径、快速差异提取）</summary>
                   <div class="advanced-body">
                     <div class="check-grid">
-                      <label class="check-item">
-                        <input type="checkbox" id="wiz-skip-firmware" />
-                        <div><strong>跳过 firmware</strong><span>--skip-firmware</span></div>
-                      </label>
-                      <label class="check-item">
-                        <input type="checkbox" id="wiz-skip-updateimg" />
-                        <div><strong>跳过 updateimg</strong><span>--skip-updateimg</span></div>
-                      </label>
                       <label class="check-item">
                         <input type="checkbox" id="wiz-fast-extract" />
                         <div><strong>快速差异提取（慎用）</strong><span>--fast-extract，可能漏掉同时间戳补丁</span></div>
@@ -540,7 +546,7 @@
         <div class="view-header">
           <div>
             <h2>发布归档中心</h2>
-            <p class="muted">按 Profile 浏览所有历史发布包、SHA-256 校验值与现网备份，支持 5GB+ 大文件断点续传下载</p>
+            <p class="muted">按 Profile 浏览所有历史发布包、SHA-256 校验值与旧镜像备份，支持 5GB+ 大文件断点续传下载</p>
           </div>
           <div class="header-actions">
             <select id="arch-profile-filter"></select>
