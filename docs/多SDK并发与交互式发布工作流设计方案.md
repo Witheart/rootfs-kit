@@ -163,29 +163,32 @@ LFS_AUTO_THRESHOLD_MB=2                   # overlay 内 >= 此体积的未追踪
 
 ## 6. 交互式发布向导流程 (`scripts/release_wizard.sh`)
 
-向导本身不重复实现核心逻辑，而是负责**交互引导 + 实时锁状态展示 + 参数组装 + 最终确认**，确认后调用 `scripts/release_build.sh` 执行（CLI 与向导共用同一套内核）。
+向导本身不重复实现核心逻辑，而是负责**交互引导 + 实时锁状态展示 + 分支核对/切换 + 身份确认 + 参数组装 + 最终确认**，确认后调用 `scripts/release_build.sh` 执行（CLI 与向导共用同一套内核）。
 
 ```mermaid
 flowchart TD
-    A["启动向导: sudo -E ./scripts/release_wizard.sh"] --> B["Step 1: 扫描 profiles/*.local.conf<br/>实时显示各 SDK 锁状态 (空闲 / 占用中)"]
+    A["启动向导: sudo -E ./scripts/release_wizard.sh"] --> B["Step 1: 扫描 profiles/*.local.conf<br/>实时显示各 SDK 锁状态，选定后列出 SDK Kernel 与数据仓分支供确认或切换"]
     B --> C{"所选 SDK 是否空闲?"}
     C -- "被占用" --> B
     C -- "空闲" --> D["Step 2: 选择来源模式<br/>1) 直连开发板 IP (推荐)<br/>2) 本地已有镜像<br/>3) Git 数据仓分支"]
     D --> E["检查板子 IP 锁 & 建立 SSH 复用连接<br/>(先免密，不通再隐藏输入密码)"]
     E --> F["回显板端主机名 / 内核 / 系统版本<br/>用户确认未连错板子"]
-    F --> G["Step 3: 选择编译与同步项<br/>uboot / kernel / .ko 同步 / 差异提取 / Git 推送 / 产物归档"]
+    F --> G["Step 3: 选择编译与同步项<br/>uboot(默认Y)/kernel(默认Y)/.ko(无规则提醒)/默认差异提取+Git身份确认/敏感项策略(支持先不选)/备份归档"]
     G --> H["Step 4: 必填本次版本说明<br/>(多行输入，单独一行 . 结束)"]
-    H --> I["Step 5: 打印完整执行清单<br/>(SDK路径/板子IP/分支/输出路径/归档路径)"]
+    H --> I["Step 5: 打印完整执行清单<br/>(SDK路径/分支/板子IP/Git身份/敏感项策略/输出路径/版本说明)"]
     I --> J{"用户最终确认 [y/N]?"}
     J -- "N" --> K["安全退出，未改动任何文件"]
-    J -- "Y" --> L["调用 release_build.sh 正式上锁执行<br/>(拉取 -> 清理 -> NM/垃圾桶交互选择 -> /etc/buildinfo -> 提差异 -> 打包 -> 归档)"]
+    J -- "Y" --> L["调用 release_build.sh 正式上锁执行<br/>(拉取 -> 清理 -> 按预设或现场确认敏感项 -> /etc/buildinfo -> 提差异 -> 打包 -> 提交 -> 归档)"]
 ```
 
-**向导体验细节**：
-- **Step 1 实时看板**：列出每个 Profile 的名称、描述、SDK 目录、关联数据仓分支以及实时锁状态（空闲 / `🔒 占用中: PID xxx, 板子 192.168.x.x`）。
-- **Step 3 智能默认值**：若 Profile 配置了 `KO_SYNC_MAP`，向导会现场只读检查源 `.ko` 是否存在并给出推荐默认项；对于 U-Boot / Kernel 默认 `[y/N]` 避免误触发漫长全编。
-- **敏感残留交互（已落地）**：执行到 `Stage` 准备完成后，如检测到 `NetworkManager` 配置或用户垃圾桶非空，依然逐项列出具体文件供用户选择 `[1 保留 / 2 清空 / 3 停止]`。
-- **防误操作底线**：Step 5 总览确认前，不会对 SDK 目录、数据仓、板端或磁盘产物做任何写入。
+**向导体验细节（v1.2）**：
+- **Step 1 实时看板与分支选择**：列出每个 Profile 的名称、描述、SDK 目录、关联数据仓分支及实时锁状态；选定 Profile 后，自动列出 **SDK Kernel 仓库**与**根文件系统数据仓**的当前分支及可用分支清单，允许用户保持当前分支或现场安全切换（切数据仓分支自动带 `GIT_LFS_SKIP_SMUDGE=1`，工作区脏时拒绝切换防丢改动）。
+- **Step 3 默认项与多人共享防误用**：
+  - U-Boot 与 Kernel 编译默认 `[Y/n]`（回车即重编）；
+  - 按切换后的最新分支匹配 `.ko` 规则；**无规则时明确告警提示**，用户需显式确认“本平台/分支无外置 `.ko`”或退出去补配；
+  - 默认启用【差异提取 + 自动 Git 提交】；提交前**显式展示将使用的 `user.name <user.email>` 及其配置来源**供确认，并支持**仅本次临时覆盖作者身份**（通过 `git -c` 传递，不改动共享构建机的全局或仓库配置，防多人共用机器串身份）；
+  - **敏感残留前置选择**：在 Step 3 提前询问 NetworkManager 网络配置与用户垃圾桶策略（`1 保留 / 2 清空 / 3 先不选`）；选 `1/2` 则构建中全程免人工值守，选 `3 先不选` 则延后到拉取完成后若探测到实际文件再弹窗展示清单由用户选择。
+- **防误操作底线**：Step 5 总览确认前，不会对镜像产物或 Git 提交做任何写入（除用户主动确认的分支切换外）。
 
 ---
 
@@ -234,12 +237,11 @@ flowchart TD
   2. 扫描 `overlay/` 内所有 `≥ LFS_AUTO_THRESHOLD_MB`（默认 `2 MB`）的文件，通过 `git check-attr filter` 校验是否命中 `lfs`；
   3. 对未命中的无后缀大二进制（如 `chromium-bin`、`dockerd`、`containerd`），自动去重追加精确路径到 `.gitattributes`，并在 `--auto-commit` 时一并暂存提交。
 
-### 8.2 Git 身份与远端凭据前置预检
+### 8.2 Git 身份确认、临时覆盖与远端凭据前置预检
 
-- 在 `--dry-run`、向导确认前，以及正式构建开启 `--auto-commit` / `--auto-push` 时，在耗时步骤开始前立即检测：
-  - 数据仓是否已配置 `git config user.name` 与 `user.email`；
-  - 若需 `--auto-push`，执行 `GIT_TERMINAL_PROMPT=0 git -C "$REPO_DIR" ls-remote --heads origin` 验证远端免密/凭据可用性。
-- 正式构建若缺少身份或无法推送，**在 1 秒内提前阻断并给出修复命令**，避免编译打包 10+ 分钟到最后一步才失败。
+- 读取顺序：默认读取数据仓本地 `.git/config` 中的 `user.name` / `user.email`，未设置时回退到 `SDK_USER` 的 `~/.gitconfig`。
+- **多人共享构建机防误用**：向导展示当前将使用的 `user.name <user.email>` 及来源文件，要求用户明确确认；支持通过 `--git-author-name` / `--git-author-email` 仅在本次提交临时覆盖身份（底层使用 `git -c user.name=... -c user.email=... commit`，不污染机器共享配置）。
+- 在 `--dry-run`、向导确认前，以及正式构建开启自动提交/推送时，提前检测身份与远端 `ls-remote` 连通性，有问题 **1 秒内提前阻断**。
 
 ### 8.3 全流程日志落盘 (`build.log`) 与分阶段耗时统计
 
