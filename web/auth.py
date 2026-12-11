@@ -67,6 +67,7 @@ def sanitize_user_public(rec: Dict[str, Any]) -> Dict[str, Any]:
         "role": rec.get("role", "operator"),
         "git_name": rec.get("git_name", ""),
         "git_email": rec.get("git_email", ""),
+        "must_change_password": bool(rec.get("must_change_password", False)),
         "created_at": rec.get("created_at", ""),
         "updated_at": rec.get("updated_at", ""),
     }
@@ -191,6 +192,7 @@ class AuthManager:
         display_name: Optional[str] = None,
         git_name: Optional[str] = None,
         git_email: Optional[str] = None,
+        must_change_password: Optional[bool] = None,
     ) -> Dict[str, Any]:
         username = (username or "").strip()
         if not username or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in username):
@@ -201,9 +203,16 @@ class AuthManager:
         with self._lock:
             existing = self._users.get(username)
             if existing is None and not password:
-                raise ValueError("新建用户必须设置密码")
+                raise ValueError("新建用户必须设置初始密码")
             if password is not None and len(password) < 4:
                 raise ValueError("密码长度至少为 4 位")
+
+            eff_git_name = (git_name if git_name is not None else (existing.get("git_name", "") if existing else "")).strip()
+            eff_git_email = (git_email if git_email is not None else (existing.get("git_email", "") if existing else "")).strip()
+            if not eff_git_name or not eff_git_email:
+                raise ValueError("必须设置该用户的 Git 提交身份（Git 姓名与 Git 邮箱均为必填）")
+            if "@" not in eff_git_email or " " in eff_git_email:
+                raise ValueError("Git 邮箱格式不正确")
 
             now = now_iso()
             if existing is None:
@@ -212,8 +221,9 @@ class AuthManager:
                     "username": username,
                     "display_name": (display_name or username).strip(),
                     "role": role,
-                    "git_name": (git_name or "").strip(),
-                    "git_email": (git_email or "").strip(),
+                    "git_name": eff_git_name,
+                    "git_email": eff_git_email,
+                    "must_change_password": True if must_change_password is None else bool(must_change_password),
                     "salt": salt,
                     "password_hash": pwhash,
                     "iterations": iters,
@@ -225,17 +235,40 @@ class AuthManager:
                 rec["role"] = role
                 if display_name is not None:
                     rec["display_name"] = display_name.strip() or username
-                if git_name is not None:
-                    rec["git_name"] = git_name.strip()
-                if git_email is not None:
-                    rec["git_email"] = git_email.strip()
+                rec["git_name"] = eff_git_name
+                rec["git_email"] = eff_git_email
                 if password:
                     salt, pwhash, iters = hash_password(password)
                     rec["salt"] = salt
                     rec["password_hash"] = pwhash
                     rec["iterations"] = iters
+                    # Admin resetting a user's password requires password change on next login
+                    rec["must_change_password"] = True if must_change_password is None else bool(must_change_password)
+                elif must_change_password is not None:
+                    rec["must_change_password"] = bool(must_change_password)
                 rec["updated_at"] = now
 
+            self._users[username] = rec
+            self._save_locked()
+            return sanitize_user_public(rec)
+
+    def change_password(self, username: str, old_password: str, new_password: str) -> Dict[str, Any]:
+        if not new_password or len(new_password) < 6:
+            raise ValueError("新密码长度至少为 6 位")
+        if new_password == old_password:
+            raise ValueError("新密码不能与原密码相同")
+        with self._lock:
+            rec = self._users.get(username)
+            if not rec:
+                raise KeyError("用户不存在")
+            if not verify_password(old_password or "", rec.get("salt", ""), rec.get("password_hash", ""), rec.get("iterations", PBKDF2_ITERATIONS)):
+                raise ValueError("当前密码验证失败")
+            salt, pwhash, iters = hash_password(new_password)
+            rec["salt"] = salt
+            rec["password_hash"] = pwhash
+            rec["iterations"] = iters
+            rec["must_change_password"] = False
+            rec["updated_at"] = now_iso()
             self._users[username] = rec
             self._save_locked()
             return sanitize_user_public(rec)

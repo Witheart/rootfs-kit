@@ -50,6 +50,9 @@ scripts/lib_ko.sh
 
 - **配置文件**：`web/users.local.json`（权限 `0600`，已在 `.gitignore` 中忽略）。
 - **密码存储**：`pbkdf2_hmac('sha256', password, salt, 200000)`，严禁明文存储。
+- **必填 Git 身份与首次登录强制改密**：
+  - 管理员创建新用户或为其重置初始密码时，必须同时配置该成员的 `git_name` 和 `git_email`；
+  - 新建或重置密码的用户自动标记 `must_change_password = true`，首次登录时后端拦截全部业务接口（返回 `403 PASSWORD_CHANGE_REQUIRED`），网页强制引导用户修改初始密码后才可进入控制台。
 - **会话机制**：登录后下发 `HttpOnly; SameSite=Lax` 随机 256-bit Session Cookie（内存保存，支持主动登出与空闲超时，默认 24 小时）。
 - **角色划分**：
   - `admin`：拥有全部操作权限 + 在线编辑 Profile / `ko_sync.conf` + 团队账号管理 + 查看全部审计日志。
@@ -105,7 +108,8 @@ scripts/lib_ko.sh
 |------|------|------|------|
 | `/api/auth/login` | POST | 公开 | 用户名密码登录，下发 Session Cookie |
 | `/api/auth/logout` | POST | 已登录 | 销毁当前会话 |
-| `/api/auth/me` | GET | 已登录 | 获取当前登录用户信息、角色、绑定 Git 身份与运行模式 |
+| `/api/auth/me` | GET | 已登录 | 获取当前登录用户信息、角色、绑定 Git 身份与是否待改密 |
+| `/api/auth/change-password` | POST | 已登录 | 首次登录强制改密或日常自助修改登录密码 |
 | `/api/dashboard` | GET | 已登录 | 活跃资源锁、磁盘空间、运行中任务摘要、Profile 列表概览 |
 | `/api/profiles` | GET | 已登录 | 列出所有 `profiles/*.conf`（排除 `.example`）及概要信息 |
 | `/api/profiles/<id>/detail` | GET | 已登录 | Profile 完整解析结果、SDK/数据仓 Git 当前分支与 `--local` 作者信息 |

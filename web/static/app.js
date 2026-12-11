@@ -69,6 +69,10 @@
       showLogin();
       throw new Error(data.error || '登录已过期，请重新登录');
     }
+    if (resp.status === 403 && data.code === 'PASSWORD_CHANGE_REQUIRED') {
+      openChangePasswordModal(true);
+      throw new Error(data.error || '首次登录必须先修改初始密码');
+    }
     if (!resp.ok) {
       throw new Error(data.error || `请求失败 (${resp.status})`);
     }
@@ -115,6 +119,30 @@
     closeJobStream();
   }
 
+  function openChangePasswordModal(forced = false) {
+    $('chpw-old').value = '';
+    $('chpw-new').value = '';
+    $('chpw-confirm').value = '';
+    $('chpw-error').classList.add('hidden');
+    if (forced) {
+      $('chpw-badge').textContent = '首次登录安全要求';
+      $('chpw-badge').className = 'badge badge-warn';
+      $('chpw-title').textContent = '请先修改您的初始密码';
+      $('chpw-desc').textContent = '为保障局域网构建机安全，首次登录或密码被管理员重置后，必须先修改为您的个人密码（至少 6 位，且不能与当前密码相同）后才能进入控制台。';
+      $('chpw-cancel-btn').classList.add('hidden');
+      $('chpw-logout-btn').classList.remove('hidden');
+    } else {
+      $('chpw-badge').textContent = '账号安全';
+      $('chpw-badge').className = 'badge badge-info';
+      $('chpw-title').textContent = '修改登录密码';
+      $('chpw-desc').textContent = '请输入当前密码与新的登录密码（至少 6 位）。';
+      $('chpw-cancel-btn').classList.remove('hidden');
+      $('chpw-logout-btn').classList.add('hidden');
+    }
+    $('chpw-modal').classList.remove('hidden');
+    setTimeout(() => $('chpw-old').focus(), 40);
+  }
+
   function showApp() {
     $('login-view').classList.add('hidden');
     $('app-shell').classList.remove('hidden');
@@ -128,6 +156,11 @@
     $('tab-btn-users').classList.toggle('hidden', !isAdmin);
     $('btn-new-profile-cfg').classList.toggle('hidden', !isAdmin);
 
+    if (state.user.must_change_password) {
+      openChangePasswordModal(true);
+      return;
+    }
+    $('chpw-modal').classList.add('hidden');
     loadDashboard();
     startDashboardPoll();
   }
@@ -175,7 +208,48 @@
   $('btn-logout').addEventListener('click', async () => {
     try { await api('/api/auth/logout', { method: 'POST' }); } catch (_) {}
     state.user = null;
+    $('chpw-modal').classList.add('hidden');
     showLogin(`构建机: ${state.hostname}`);
+  });
+
+  $('btn-open-chpw').addEventListener('click', () => openChangePasswordModal(false));
+  $('chpw-cancel-btn').addEventListener('click', () => $('chpw-modal').classList.add('hidden'));
+  $('chpw-logout-btn').addEventListener('click', () => $('btn-logout').click());
+
+  $('chpw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = $('chpw-error');
+    errEl.classList.add('hidden');
+    const oldPw = $('chpw-old').value;
+    const newPw = $('chpw-new').value;
+    const confirmPw = $('chpw-confirm').value;
+    if (newPw.length < 6) {
+      errEl.textContent = '新密码长度至少为 6 位';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    if (newPw !== confirmPw) {
+      errEl.textContent = '两次输入的新密码不一致';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    try {
+      const wasForced = Boolean(state.user && state.user.must_change_password);
+      const res = await api('/api/auth/change-password', {
+        method: 'POST',
+        body: { old_password: oldPw, new_password: newPw, confirm_password: confirmPw },
+      });
+      state.user = res.user;
+      $('chpw-modal').classList.add('hidden');
+      showToast('密码修改成功');
+      if (wasForced) {
+        loadDashboard();
+        startDashboardPoll();
+      }
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
   });
 
   // ---- Navigation ----
@@ -1048,7 +1122,7 @@ DEFAULT_BOARD=""
       const users = res.users || [];
       $('users-table-wrap').innerHTML = `
         <table>
-          <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>绑定 Git 身份</th><th>操作</th></tr></thead>
+          <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>绑定 Git 身份</th><th>密码状态</th><th>操作</th></tr></thead>
           <tbody>
             ${users.map((u) => `
               <tr>
@@ -1056,6 +1130,7 @@ DEFAULT_BOARD=""
                 <td>${escHtml(u.display_name)}</td>
                 <td><span class="badge ${u.role === 'admin' ? 'badge-warn' : 'badge-info'}">${escHtml(u.role)}</span></td>
                 <td class="small mono">${u.git_name || u.git_email ? escHtml(`${u.git_name} <${u.git_email}>`) : '<span class="muted">未绑定</span>'}</td>
+                <td>${u.must_change_password ? '<span class="badge badge-warn">首次登录需改密</span>' : '<span class="badge badge-success">正常</span>'}</td>
                 <td>
                   <button class="btn btn-ghost btn-xs" onclick="window._editUser('${escHtml(u.username)}')">编辑</button>
                   ${u.username !== state.user.username ? `<button class="btn btn-danger btn-xs" onclick="window._delUser('${escHtml(u.username)}')">删除</button>` : ''}

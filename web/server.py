@@ -114,10 +114,13 @@ class RequestHandler(BaseHTTPRequestHandler):
             raise ValueError("JSON 请求体必须为对象")
         return data
 
-    def _require_auth(self, admin_only: bool = False) -> Optional[Dict[str, Any]]:
+    def _require_auth(self, admin_only: bool = False, allow_must_change: bool = False) -> Optional[Dict[str, Any]]:
         user = self._current_user()
         if not user:
             self._send_json(401, {"error": "未登录或会话已过期", "code": "UNAUTHORIZED"})
+            return None
+        if not allow_must_change and user.get("must_change_password"):
+            self._send_json(403, {"error": "首次登录或密码被重置后，必须先修改初始密码才能继续操作", "code": "PASSWORD_CHANGE_REQUIRED"})
             return None
         if admin_only and user.get("role") != "admin":
             self._send_json(403, {"error": "该操作需要管理员 (admin) 权限", "code": "FORBIDDEN"})
@@ -280,7 +283,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/auth/me":
-                user = self._require_auth()
+                user = self._require_auth(allow_must_change=True)
                 if not user:
                     return
                 self._send_json(200, {
@@ -432,6 +435,22 @@ class RequestHandler(BaseHTTPRequestHandler):
                     self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "auth.logout", {})
                 cookie_val = f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
                 self._send_json(200, {"ok": True}, {"Set-Cookie": cookie_val})
+                return
+
+            if path == "/api/auth/change-password":
+                user = self._require_auth(allow_must_change=True)
+                if not user:
+                    return
+                body = self._read_json()
+                old_pw = str(body.get("old_password") or "")
+                new_pw = str(body.get("new_password") or "")
+                confirm_pw = str(body.get("confirm_password") or "")
+                if confirm_pw and new_pw != confirm_pw:
+                    self._send_json(400, {"error": "两次输入的新密码不一致"})
+                    return
+                updated = self.ctx.auth.change_password(user["username"], old_pw, new_pw)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "auth.change_password", {})
+                self._send_json(200, {"ok": True, "user": updated})
                 return
 
             user = self._require_auth()
@@ -632,13 +651,13 @@ def cli_manage_users(auth: AuthManager, args: argparse.Namespace) -> int:
             display_name = input(f"显示名称 [{username}]: ").strip() or username
         git_name = args.git_name
         if git_name is None:
-            git_name = input("绑定的 Git 提交人姓名 (可选，推荐填写): ").strip()
+            git_name = input("绑定的 Git 提交人姓名 (必填): ").strip()
         git_email = args.git_email
         if git_email is None:
-            git_email = input("绑定的 Git 提交人邮箱 (可选，推荐填写): ").strip()
+            git_email = input("绑定的 Git 提交人邮箱 (必填): ").strip()
         password = args.password
         if not password:
-            pw1 = getpass.getpass("设置登录密码 (至少4位): ")
+            pw1 = getpass.getpass("设置初始登录密码 (至少4位): ")
             pw2 = getpass.getpass("再次确认密码: ")
             if pw1 != pw2:
                 print("错误: 两次输入密码不一致", file=sys.stderr)
@@ -651,8 +670,9 @@ def cli_manage_users(auth: AuthManager, args: argparse.Namespace) -> int:
             display_name=display_name,
             git_name=git_name,
             git_email=git_email,
+            must_change_password=True,
         )
-        print(f"已保存用户: {saved['username']} (角色={saved['role']}, Git={saved['git_name']} <{saved['git_email']}>)")
+        print(f"已保存用户: {saved['username']} (角色={saved['role']}, Git={saved['git_name']} <{saved['git_email']}>, 首次登录需改密={saved['must_change_password']})")
         print(f"账号文件: {auth.users_file}")
         return 0
 

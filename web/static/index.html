@@ -80,7 +80,10 @@
             <div class="user-role muted" id="user-role">-</div>
           </div>
         </div>
-        <button id="btn-logout" class="btn btn-ghost btn-sm">退出登录</button>
+        <div class="inline-action">
+          <button id="btn-open-chpw" class="btn btn-ghost btn-sm flex-1">修改密码</button>
+          <button id="btn-logout" class="btn btn-ghost btn-sm flex-1">退出登录</button>
+        </div>
       </div>
     </aside>
 
@@ -622,18 +625,19 @@
                 </label>
                 <div class="grid-2">
                   <label class="field">
-                    <span>绑定 Git 姓名</span>
-                    <input type="text" id="uf-git-name" placeholder="ZhangSan" />
+                    <span>绑定 Git 姓名 *（必填）</span>
+                    <input type="text" id="uf-git-name" required placeholder="ZhangSan" />
                   </label>
                   <label class="field">
-                    <span>绑定 Git 邮箱</span>
-                    <input type="text" id="uf-git-email" placeholder="zhangsan@example.com" />
+                    <span>绑定 Git 邮箱 *（必填）</span>
+                    <input type="text" id="uf-git-email" required placeholder="zhangsan@example.com" />
                   </label>
                 </div>
                 <label class="field">
-                  <span>密码（新建必填；更新已有用户留空表示不修改密码）</span>
-                  <input type="password" id="uf-password" autocomplete="new-password" placeholder="至少 4 位" />
+                  <span>初始 / 重置密码（新建必填，至少 4 位；更新已有用户留空表示不修改密码）</span>
+                  <input type="password" id="uf-password" autocomplete="new-password" placeholder="新建或重置密码后，该用户下次登录必须修改密码" />
                 </label>
+                <p class="small muted">提示：新建账号或为其重置初始密码后，该成员首次登录系统时会被强制要求设置个人新密码。</p>
                 <div id="uf-msg" class="alert hidden"></div>
                 <button type="submit" class="btn btn-primary">保存成员信息</button>
               </form>
@@ -653,6 +657,39 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- 首次登录强制改密 / 自助修改密码模态框 -->
+  <div id="chpw-modal" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width:460px">
+      <div class="modal-header">
+        <div>
+          <span id="chpw-badge" class="badge badge-warn">首次登录安全要求</span>
+          <h3 id="chpw-title" class="mt-4">请修改您的初始密码</h3>
+        </div>
+        <button id="chpw-cancel-btn" class="btn btn-ghost btn-sm">取消</button>
+      </div>
+      <form id="chpw-form" class="modal-body form-stack">
+        <p id="chpw-desc" class="small muted">为保障局域网构建机安全，首次登录或密码被管理员重置后，必须先修改为您的个人密码（至少 6 位，且不能与当前密码相同）后才可继续使用。</p>
+        <label class="field">
+          <span>当前密码（初始密码）</span>
+          <input type="password" id="chpw-old" autocomplete="current-password" required placeholder="请输入当前密码" />
+        </label>
+        <label class="field">
+          <span>新密码（至少 6 位）</span>
+          <input type="password" id="chpw-new" autocomplete="new-password" required minlength="6" placeholder="请输入新密码" />
+        </label>
+        <label class="field">
+          <span>确认新密码</span>
+          <input type="password" id="chpw-confirm" autocomplete="new-password" required minlength="6" placeholder="请再次输入新密码" />
+        </label>
+        <div id="chpw-error" class="alert alert-danger hidden"></div>
+        <div class="inline-action" style="justify-content:flex-end">
+          <button type="button" id="chpw-logout-btn" class="btn btn-ghost btn-sm hidden">退出登录</button>
+          <button type="submit" class="btn btn-primary">确认修改密码</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- 运行中交互决策模态框 (NM / 垃圾桶) -->
