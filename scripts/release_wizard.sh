@@ -362,39 +362,114 @@ if [[ -n "$SDK_DIR" ]]; then
 fi
 
 if [[ "$SRC_MODE" != "git" ]]; then
+    if [[ -z "$ROOTFS_REPO" ]]; then
+        ui_card_begin "⚠ 未配置根文件系统 Git 数据仓 (ROOTFS_REPO)"
+        ui_card_line "${C_YELLOW}默认工作流要求【对比基础镜像提取差异 + 提交 Git 仓库管理变更】${C_RESET}"
+        ui_card_line "${C_DIM}当前 Profile 未绑定 ROOTFS_REPO，请选择处理方式：${C_RESET}"
+        printf '%s│%s  %s[1]%s 临时指定一个 Git 数据仓目录路径（启用差异提取 + Git 提交）\n' "$C_CYAN" "$C_RESET" "$C_BGREEN" "$C_RESET"
+        printf '%s│%s  %s[2]%s 显式强制跳过差异提取与 Git 提交 (--no-extract)，仅拉取/打包/归档\n' "$C_CYAN" "$C_RESET" "$C_BYELLOW" "$C_RESET"
+        printf '%s│%s  %s[3]%s 停止并退出（先去配置 Profile 的 ROOTFS_REPO）\n' "$C_CYAN" "$C_RESET" "$C_BRED" "$C_RESET"
+        ui_card_end
+        while :; do
+            read -r -p "${C_BCYAN}?${C_RESET} 请显式选择处理方式 ${C_BOLD}[1/2/3]${C_RESET} (默认 3 停止): " no_repo_act
+            [[ -z "$no_repo_act" ]] && no_repo_act="3"
+            case "$no_repo_act" in
+                1)
+                    while :; do
+                        read -r -p "${C_BCYAN}?${C_RESET} 请输入根文件系统 Git 数据仓目录路径: " r_in
+                        if [[ -n "$r_in" && -d "$r_in" ]]; then
+                            CUSTOM_REPO="$r_in"
+                            ROOTFS_REPO="$r_in"
+                            break
+                        fi
+                        ui_warn "目录不存在: ${r_in}"
+                    done
+                    break
+                    ;;
+                2)
+                    ui_warn "用户已显式确认：强制跳过差异提取与 Git 提交 (--no-extract)。"
+                    DO_EXTRACT=0
+                    DO_COMMIT=0
+                    DO_PUSH=0
+                    break
+                    ;;
+                3)
+                    ui_info "已退出。请先在对应 Profile 中配置 ROOTFS_REPO 后再运行。"
+                    exit 0
+                    ;;
+                *)
+                    ui_warn "无效选项，请输入 1、2 或 3。"
+                    ;;
+            esac
+        done
+    fi
+
     if [[ -n "$ROOTFS_REPO" ]]; then
-        if ask_yn "是否将本次 rootfs 差异提取回 Git 数据仓 (${C_DIM}${ROOTFS_REPO}${C_RESET})？（含自动 LFS 兜底）" "Y"; then
-            if linfo="$(rk_probe_lock repo "$ROOTFS_REPO")"; then
-                ui_warn "数据仓 ${ROOTFS_REPO} 当前正被占用 (${linfo})！"
-                if ! ask_yn "数据仓正忙，是否改为【跳过差异提取 (--no-extract)】继续仅打包？" "N"; then
+        local_rbranch="$(git -C "$ROOTFS_REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'no-git')"
+        ui_ok "默认策略已启用：【差异提取 + 自动 Git 提交】→ ${C_BOLD}${ROOTFS_REPO}${C_RESET} (分支: ${C_BOLD}${local_rbranch}${C_RESET})"
+        if linfo="$(rk_probe_lock repo "$ROOTFS_REPO")"; then
+            ui_warn "数据仓 ${ROOTFS_REPO} 当前正被占用 (${linfo})！"
+            if ! ask_yn "数据仓正忙，是否显式强制跳过差异提取与 Git 提交 (--no-extract) 继续仅打包？" "N"; then
+                exit 1
+            fi
+            DO_EXTRACT=0
+            DO_COMMIT=0
+        elif ask_yn "保持默认【对比基础镜像提取差异 + 自动 git commit】（含自动 LFS 兜底）？" "Y"; then
+            DO_EXTRACT=1
+            local_gname="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config user.name 2>/dev/null || true")"
+            local_gemail="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config user.email 2>/dev/null || true")"
+            if [[ -z "$local_gname" || -z "$local_gemail" ]]; then
+                ui_warn "预检发现数据仓尚未配置 git user.name / user.email，无法自动提交！"
+                ui_info "请先执行: git -C '${ROOTFS_REPO}' config user.name 'YourName' && git -C '${ROOTFS_REPO}' config user.email 'you@example.com'"
+                if ask_yn "是否显式改为【仅提取差异、跳过 git commit (--no-commit)】继续？" "N"; then
+                    DO_COMMIT=0
+                else
                     exit 1
                 fi
-                DO_EXTRACT=0
             else
-                DO_EXTRACT=1
-                if ask_yn "提取后是否自动 git commit？" "Y"; then
-                    local_gname="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config user.name 2>/dev/null || true")"
-                    local_gemail="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config user.email 2>/dev/null || true")"
-                    if [[ -z "$local_gname" || -z "$local_gemail" ]]; then
-                        ui_warn "预检发现数据仓尚未配置 git user.name / user.email，自动提交会被拦截！"
-                        ui_info "请先执行: git -C '${ROOTFS_REPO}' config user.name 'YourName' && git -C '${ROOTFS_REPO}' config user.email 'you@example.com'"
+                ui_ok "Git 提交身份预检通过: ${local_gname} <${local_gemail}>"
+                DO_COMMIT=1
+                if ask_yn "提交后是否自动 git push 到远端？" "N"; then
+                    if run_git_as_sdk_user "GIT_TERMINAL_PROMPT=0 git -C '$ROOTFS_REPO' ls-remote --heads origin >/dev/null 2>&1"; then
+                        ui_ok "Git 远端 origin 非交互连通正常。"
+                        DO_PUSH=1
                     else
-                        ui_ok "Git 提交身份预检通过: ${local_gname} <${local_gemail}>"
-                        DO_COMMIT=1
-                        if ask_yn "commit 后是否自动 git push 到远端？" "N"; then
-                            if run_git_as_sdk_user "GIT_TERMINAL_PROMPT=0 git -C '$ROOTFS_REPO' ls-remote --heads origin >/dev/null 2>&1"; then
-                                ui_ok "Git 远端 origin 非交互连通正常。"
-                                DO_PUSH=1
-                            else
-                                ui_warn "预检发现远端 origin 当前无法非交互免密认证，已自动关闭 --auto-push（请完成本地 commit 后手动 push 或先配置 credential.helper）。"
-                            fi
-                        fi
+                        ui_warn "预检发现远端 origin 当前无法非交互免密认证，已自动关闭 --auto-push（将仅做本地 commit）。"
                     fi
                 fi
             fi
+        else
+            ui_card_begin "请显式选择跳过方式"
+            printf '%s│%s  %s[1]%s 仅提取差异回数据仓，跳过自动 git commit (--no-commit)\n' "$C_CYAN" "$C_RESET" "$C_BYELLOW" "$C_RESET"
+            printf '%s│%s  %s[2]%s 强制跳过差异提取与 Git 提交 (--no-extract)\n' "$C_CYAN" "$C_RESET" "$C_BYELLOW" "$C_RESET"
+            printf '%s│%s  %s[3]%s 取消并退出\n' "$C_CYAN" "$C_RESET" "$C_BRED" "$C_RESET"
+            ui_card_end
+            while :; do
+                read -r -p "${C_BCYAN}?${C_RESET} 请选择 ${C_BOLD}[1/2/3]${C_RESET} (默认 3 取消): " skip_act
+                [[ -z "$skip_act" ]] && skip_act="3"
+                case "$skip_act" in
+                    1)
+                        ui_warn "已显式选择：仅提取差异，跳过 git commit (--no-commit)。"
+                        DO_EXTRACT=1
+                        DO_COMMIT=0
+                        break
+                        ;;
+                    2)
+                        ui_warn "已显式选择：强制跳过差异提取与 Git 提交 (--no-extract)。"
+                        DO_EXTRACT=0
+                        DO_COMMIT=0
+                        break
+                        ;;
+                    3)
+                        ui_info "已取消。"
+                        exit 0
+                        ;;
+                    *)
+                        ui_warn "无效选项，请输入 1、2 或 3。"
+                        ;;
+                esac
+            done
         fi
-    else
-        ui_info "未配置 Git 数据仓，将跳过差异提取，直接打包镜像。"
     fi
 fi
 
@@ -464,13 +539,14 @@ esac
 [[ $DO_KERNEL -eq 1 ]] && CMD_ARGS+=(--build-kernel)
 [[ $DO_SYNC_KO -eq 1 ]] && CMD_ARGS+=(--sync-ko)
 
-if [[ "$SRC_MODE" != "git" && $DO_EXTRACT -eq 0 ]]; then
-    CMD_ARGS+=(--no-extract)
-fi
-if [[ $DO_PUSH -eq 1 ]]; then
-    CMD_ARGS+=(--auto-push)
-elif [[ $DO_COMMIT -eq 1 ]]; then
-    CMD_ARGS+=(--auto-commit)
+if [[ "$SRC_MODE" != "git" ]]; then
+    if [[ $DO_EXTRACT -eq 0 ]]; then
+        CMD_ARGS+=(--no-extract)
+    elif [[ $DO_COMMIT -eq 0 ]]; then
+        CMD_ARGS+=(--no-commit)
+    elif [[ $DO_PUSH -eq 1 ]]; then
+        CMD_ARGS+=(--auto-push)
+    fi
 fi
 
 if [[ -n "$SDK_DIR" && $DO_FULL_IMG -eq 0 ]]; then

@@ -31,8 +31,10 @@ SYNC_KO=0
 SKIP_FIRMWARE=0
 SKIP_UPDATEIMG=0
 NO_EXTRACT=0
+NO_COMMIT=0
 FAST_EXTRACT=0
 NO_BOARD_CLEAN=0
+CLI_AUTO_COMMIT=""
 AUTO_COMMIT=0
 AUTO_PUSH=0
 COMMIT_MSG=""
@@ -68,7 +70,8 @@ show_help() {
   --board-root <path>       指定板端绑定挂载点 (默认 <BOARD_DEFAULT_ROOT>.<pid>)
   --board-pass-file <path>  非交互密码登录用的 0600 密码文件 (免密失败时使用)
   -b, --base <path>         覆盖底座路径 (相对于当前目录或数据仓)
-  --no-extract              从板端/镜像读取后，不回写提取 overlay/ 与 meta/
+  --no-extract              显式强制跳过差异提取与 Git 提交 (默认开启差异提取 + 自动 Git 提交)
+  --no-commit               仅提取差异回数据仓 overlay/ 与 meta/，显式跳过自动 git commit
   --fast-extract            差异提取启用快速模式 (跳过同大小且同 mtime 文件；注意：可能漏掉 Debian 同时间戳补丁包，默认关闭)
   --no-board-clean          保留原始目录状态，不执行对齐 hw_export_rootfs 的目录清理
   --nm-policy <ask|keep|clean>    检测到 NetworkManager 配置时的策略 (默认: ask 提示选择)
@@ -93,8 +96,8 @@ SDK 编译与模块同步:
   --compress <none|7z|zst>  打包完成后额外归档根文件系统压缩包到 RELEASE_OUT_DIR (默认: none)
   --legacy-ext4             传递给 pack_rootfs.sh，使用传统 mount+rsync 写 ext4
   --skip-verify             跳过打包前权限体检
-  --auto-commit             自动以 SDK_USER 身份在数据仓提交 overlay/ 与 meta/ 变更
-  --auto-push               自动提交并推送数据仓当前分支到 origin
+  --auto-commit             自动以 SDK_USER 身份在数据仓提交 .gitattributes / overlay / meta (差异提取模式下已默认开启)
+  --auto-push               自动提交并推送数据仓当前分支到 origin (需先配置远端免密凭据)
   --dry-run                 只做只读检查与环境预检（无需 root，不改动任何 SDK 产物、数据仓或板端）
   -h, --help                显示此帮助
 EOF
@@ -170,6 +173,10 @@ while [[ $# -gt 0 ]]; do
             NO_EXTRACT=1
             shift
             ;;
+        --no-commit)
+            NO_COMMIT=1
+            shift
+            ;;
         --fast-extract)
             FAST_EXTRACT=1
             shift
@@ -179,11 +186,11 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --auto-commit)
-            AUTO_COMMIT=1
+            CLI_AUTO_COMMIT=1
             shift
             ;;
         --auto-push)
-            AUTO_COMMIT=1
+            CLI_AUTO_COMMIT=1
             AUTO_PUSH=1
             shift
             ;;
@@ -428,6 +435,25 @@ else
     TARGET_ROOTFS_OUT="${RELEASE_OUT_DIR}/rootfs_$(date '+%Y%m%d%H%M%S').ext4"
 fi
 
+# Default behavior: diff extraction + Git commit are enabled by default in board / board-img modes
+if [[ $NO_COMMIT -eq 1 && $AUTO_PUSH -eq 1 ]]; then
+    echo "错误: --no-commit 与 --auto-push 不能同时使用。" >&2
+    exit 1
+fi
+if [[ $NO_EXTRACT -eq 1 && ( "$CLI_AUTO_COMMIT" == "1" || $AUTO_PUSH -eq 1 ) ]]; then
+    echo "错误: 已指定 --no-extract（跳过差异提取），不能同时使用 --auto-commit / --auto-push。" >&2
+    exit 1
+fi
+if [[ $FROM_GIT -eq 0 && $NO_EXTRACT -eq 0 ]]; then
+    if [[ $NO_COMMIT -eq 0 ]]; then
+        AUTO_COMMIT=1
+    else
+        AUTO_COMMIT=0
+    fi
+elif [[ "$CLI_AUTO_COMMIT" == "1" ]]; then
+    AUTO_COMMIT=1
+fi
+
 # Validate mode combinations cleanly before executing
 if [[ -z "$SDK_DIR" && ( $BUILD_UBOOT -eq 1 || $BUILD_KERNEL -eq 1 ) ]]; then
     echo "错误: 未配置 SDK_DIR (当前为无 SDK 独立模式)，无法执行 --build-uboot 或 --build-kernel。" >&2
@@ -438,12 +464,13 @@ if [[ $FROM_GIT -eq 1 && -z "$REPO_DIR" ]]; then
     exit 1
 fi
 if [[ $FROM_GIT -eq 0 && $NO_EXTRACT -eq 0 && -z "$REPO_DIR" ]]; then
-    echo "错误: 未指定根文件系统数据仓 (-r/--repo)，无法提取 overlay/ 与 meta/ 差异。" >&2
-    echo "若仅打包镜像不回写 Git，请加上 --no-extract，或通过 -r 指定数据仓。" >&2
+    ui_err "默认启用【差异提取 + Git 提交】，但当前未配置根文件系统数据仓 (-r/--repo 或 Profile 中的 ROOTFS_REPO)！"
+    echo "  请在 Profile 中配置 ROOTFS_REPO 或通过 -r <数据仓目录> 指定；" >&2
+    echo "  如确实要强制跳过差异提取与 Git 提交，请显式传入 --no-extract。" >&2
     exit 1
 fi
 if [[ $AUTO_COMMIT -eq 1 && -z "$REPO_DIR" ]]; then
-    echo "错误: --auto-commit / --auto-push 需要指定根文件系统数据仓 (-r/--repo)。" >&2
+    echo "错误: Git 自动提交需要指定根文件系统数据仓 (-r/--repo 或 Profile 中的 ROOTFS_REPO)。" >&2
     exit 1
 fi
 
