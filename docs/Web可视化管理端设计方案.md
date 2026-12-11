@@ -57,9 +57,12 @@ scripts/lib_ko.sh
 - **角色划分**：
   - `admin`：拥有全部操作权限 + 在线编辑 Profile / `ko_sync.conf` + 团队账号管理 + 查看全部审计日志。
   - `operator`：仪表盘查看、分支切换、发布构建与预检、实时交互决策、中止自己发起的任务、下载发布归档、只读查看 Profile 配置。
-- **Git 提交人策略（与 CLI 严格对齐）**：
-  - 后端读取数据仓 `--local` 配置的 `user.name` / `user.email`（绝不回退 `~/.gitconfig`）。
-  - 向导界面同时展示“当前登录用户的绑定身份”与“数据仓 `.git/config` 本地身份”，默认优先使用登录用户配置的 `git_name` / `git_email`（避免多位同事共用同一构建机目录导致提交人串号），亦可手工临时覆写；若最终仍为空则阻止提交。
+- **账户级个人偏好与 Git 提交人策略**：
+  - 个人常用配置（默认开发板 SSH 地址、默认 Profile、个人常用编译与敏感残留勾选项、个人 Git 身份与默认推送用户名）均绑定在**个人账号**下（`/api/auth/preferences`），与团队共享的 Profile 解耦。
+  - Web 端执行 Git 提交时**默认直接使用当前登录账号绑定的 `git_name` / `git_email`**（强制透传 `--git-author-name` / `--git-author-email`），不再从共享的根文件系统仓库 `.git/config` 或构建机 `~/.gitconfig` 读取。
+- **Profile 公开/私有隔离与数据仓引用提示**：
+  - 所有已登录成员均可通过可视化入口新建 Profile，并选择 `public`（团队共享）或 `private`（仅创建者可见，对其他任何账号隐藏，关联任务/归档/配置同步隔离）。
+  - 若多个 Profile 或其他账号引用同一 `ROOTFS_REPO` 路径，新建和选用时会自动提示冲突风险；切换分支与构建执行均对 `ROOTFS_REPO` 持有内核 `flock` 互斥并发锁。
 
 ### 3.2 PTY 伪终端桥接与运行中网页弹窗协议
 
@@ -110,8 +113,11 @@ scripts/lib_ko.sh
 | `/api/auth/logout` | POST | 已登录 | 销毁当前会话 |
 | `/api/auth/me` | GET | 已登录 | 获取当前登录用户信息、角色、绑定 Git 身份与是否待改密 |
 | `/api/auth/change-password` | POST | 已登录 | 首次登录强制改密或日常自助修改登录密码 |
-| `/api/dashboard` | GET | 已登录 | 活跃资源锁、磁盘空间、运行中任务摘要、Profile 列表概览 |
-| `/api/profiles` | GET | 已登录 | 列出所有 `profiles/*.conf`（排除 `.example`）及概要信息 |
+| `/api/auth/preferences` | GET / PUT | 已登录 | 读取或保存绑定在个人账号下的默认板子、构建勾选与 Git 身份 |
+| `/api/dashboard` | GET | 已登录 | 活跃资源锁、磁盘空间、运行中任务摘要、可见 Profile 列表概览 |
+| `/api/profiles` | GET / POST | 已登录 | 列出可见 Profile / 可视化新建公开或私有 Profile |
+| `/api/profiles/<id>` | DELETE | 创建者/admin | 备份后删除自有或公开 Profile |
+| `/api/repo-references` | GET | 已登录 | 探测目标 `ROOTFS_REPO` 路径是否已被其他账号或 Profile 引用 |
 | `/api/profiles/<id>/detail` | GET | 已登录 | Profile 完整解析结果、SDK/数据仓 Git 当前分支与 `--local` 作者信息 |
 | `/api/profiles/<id>/branches` | GET | 已登录 | SDK Kernel 与 ROOTFS 仓库分支清单（含 `origin/*` 跟踪/存在标记与脏状态） |
 | `/api/profiles/<id>/checkout` | POST | 已登录 | 安全切换 SDK Kernel 或 ROOTFS 分支（支持 `origin/*`、LFS 自动跳过 smudge） |

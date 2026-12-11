@@ -79,6 +79,7 @@ def parse_profile_file(profile_path: Path) -> Dict[str, Any]:
 import json, os, sys
 keys = [
     "PROFILE_NAME", "PROFILE_DESC", "CHIP_FAMILY",
+    "PROFILE_VISIBILITY", "PROFILE_OWNER",
     "SDK_DIR", "SDK_USER", "ROOTFS_REPO",
     "SDK_ROOTFS_OUT", "SDK_KERNEL_GIT_DIR", "SDK_UPDATE_IMG_PATH",
     "SDK_EXPECTED_KERNEL_BRANCH", "ROOTFS_EXPECTED_BRANCH",
@@ -99,6 +100,7 @@ print(json.dumps(out, ensure_ascii=False))
     bash_code = r'''
 set -e
 PROFILE_NAME="" PROFILE_DESC="" CHIP_FAMILY=""
+PROFILE_VISIBILITY="public" PROFILE_OWNER=""
 SDK_DIR="" SDK_USER="" ROOTFS_REPO=""
 SDK_ROOTFS_OUT="" SDK_KERNEL_GIT_DIR="" SDK_UPDATE_IMG_PATH=""
 SDK_EXPECTED_KERNEL_BRANCH="" ROOTFS_EXPECTED_BRANCH=""
@@ -120,6 +122,8 @@ source "$1" >/dev/null 2>&1
 export RK_P_PROFILE_NAME="${PROFILE_NAME:-}"
 export RK_P_PROFILE_DESC="${PROFILE_DESC:-}"
 export RK_P_CHIP_FAMILY="${CHIP_FAMILY:-}"
+export RK_P_PROFILE_VISIBILITY="${PROFILE_VISIBILITY:-public}"
+export RK_P_PROFILE_OWNER="${PROFILE_OWNER:-}"
 export RK_P_SDK_DIR="${SDK_DIR:-}"
 export RK_P_SDK_USER="${SDK_USER:-}"
 export RK_P_ROOTFS_REPO="${ROOTFS_REPO:-}"
@@ -173,10 +177,19 @@ python3 -c "$2"
     update_img = data.get("SDK_UPDATE_IMG_PATH") or (os.path.join(sdk_dir, "rockdev", "update.img") if sdk_dir else "")
     release_out = data.get("RELEASE_OUT_DIR") or str(profile_path.parent.parent / "out")
 
+    vis = (data.get("PROFILE_VISIBILITY") or "public").strip().lower()
+    if vis not in ("public", "private"):
+        vis = "public"
+    owner = (data.get("PROFILE_OWNER") or "").strip()
+
     data["id"] = file_id
     data["file_name"] = file_id
     data["file_path"] = str(profile_path)
     data["PROFILE_NAME"] = profile_name
+    data["PROFILE_VISIBILITY"] = vis
+    data["PROFILE_OWNER"] = owner
+    data["visibility"] = vis
+    data["owner"] = owner
     data["profile_safe"] = re.sub(r"[^A-Za-z0-9._-]", "_", profile_name)
     data["SDK_USER"] = sdk_user
     data["SDK_KERNEL_GIT_DIR"] = kgit_dir
@@ -186,6 +199,64 @@ python3 -c "$2"
     data["repo_exists"] = bool(data.get("ROOTFS_REPO") and os.path.isdir(data["ROOTFS_REPO"]))
     data["is_local"] = file_id.endswith(".local.conf")
     return data
+
+
+def can_view_profile(prof: Dict[str, Any], username: Optional[str]) -> bool:
+    """Private profiles are strictly invisible to all accounts other than their owner."""
+    if not username:
+        return prof.get("visibility", "public") == "public"
+    if prof.get("visibility", "public") == "private":
+        owner = prof.get("owner", "")
+        if owner and owner != username:
+            return False
+    return True
+
+
+def can_edit_profile(prof: Dict[str, Any], user: Optional[Dict[str, Any]]) -> bool:
+    if not user or not prof.get("is_local", False):
+        return False
+    uname = user.get("username", "")
+    role = user.get("role", "operator")
+    owner = prof.get("owner", "")
+    vis = prof.get("visibility", "public")
+    if vis == "private":
+        return bool(owner and owner == uname)
+    return role == "admin" or (bool(owner) and owner == uname)
+
+
+def _acquire_brief_lock(kind: str, target: str, meta: Dict[str, str]) -> Tuple[int, Path]:
+    """Acquire an exclusive non-blocking flock matching lib_lock.sh naming for short git ops."""
+    LOCK_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(str(LOCK_DIR), 0o1777)
+    except Exception:
+        pass
+    if kind == "sdk":
+        lf = LOCK_DIR / f"sdk_{_path_lock_hash(target)}.lock"
+    elif kind == "repo":
+        lf = LOCK_DIR / f"repo_{_path_lock_hash(target)}.lock"
+    else:
+        raise ValueError(f"Unsupported lock kind: {kind}")
+
+    fd = os.open(str(lf), os.O_CREAT | os.O_RDWR, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        kv = _read_lock_kv(lf)
+        raise RuntimeError(
+            f"{'SDK' if kind == 'sdk' else '根文件系统仓库'} 正在被并发任务占用 "
+            f"(PID={kv.get('PID', '?')}, 用户={kv.get('USER', '?')}, Profile={kv.get('PROFILE', '?')}, 阶段={kv.get('STAGE', '?')})，禁止并发操作！"
+        )
+    try:
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        content = "".join(f"{k}={v}\n" for k, v in meta.items())
+        os.write(fd, content.encode("utf-8"))
+        os.chmod(str(lf), 0o644)
+    except Exception:
+        pass
+    return fd, lf
 
 
 def _read_lock_kv(lock_file: Path) -> Dict[str, str]:
@@ -417,7 +488,7 @@ class Inspector:
         self.profiles_dir = tool_dir / "profiles"
         self.scripts_dir = tool_dir / "scripts"
 
-    def list_profiles(self) -> List[Dict[str, Any]]:
+    def _list_all_profiles_raw(self) -> List[Dict[str, Any]]:
         results: List[Dict[str, Any]] = []
         if not self.profiles_dir.is_dir():
             return results
@@ -436,107 +507,274 @@ class Inspector:
                     "file_path": str(p),
                     "PROFILE_NAME": p.stem,
                     "PROFILE_DESC": f"解析错误: {exc}",
+                    "visibility": "public",
+                    "owner": "",
+                    "is_local": p.name.endswith(".local.conf"),
                     "parse_error": str(exc),
                 })
         return results
 
-    def get_profile(self, profile_id: str) -> Dict[str, Any]:
+    def check_repo_references(
+        self,
+        repo_path: str,
+        viewer_username: Optional[str] = None,
+        exclude_profile_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Find other profiles referencing the same canonical ROOTFS_REPO path."""
+        repo_path = (repo_path or "").strip()
+        if not repo_path:
+            return []
+        target_norm = os.path.realpath(repo_path)
+        refs: List[Dict[str, Any]] = []
+        for p in self._list_all_profiles_raw():
+            if p.get("parse_error"):
+                continue
+            if exclude_profile_id and p["id"] == exclude_profile_id:
+                continue
+            other_repo = (p.get("ROOTFS_REPO") or "").strip()
+            if not other_repo:
+                continue
+            if os.path.realpath(other_repo) != target_norm:
+                continue
+            owner = p.get("owner", "")
+            vis = p.get("visibility", "public")
+            is_other_private = (vis == "private" and bool(owner) and owner != (viewer_username or ""))
+            refs.append({
+                "owner": owner or "公共共享",
+                "same_owner": bool(viewer_username and owner == viewer_username),
+                "visibility": vis,
+                "profile_id": "" if is_other_private else p["id"],
+                "profile_name": "私有 Profile" if is_other_private else p["PROFILE_NAME"],
+            })
+        return refs
+
+    def list_profiles(self, user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        uname = user.get("username") if user else None
+        all_profs = self._list_all_profiles_raw()
+        visible: List[Dict[str, Any]] = []
+        for p in all_profs:
+            if uname is not None and not can_view_profile(p, uname):
+                continue
+            item = dict(p)
+            item["can_edit"] = can_edit_profile(p, user) if user else False
+            if item.get("ROOTFS_REPO") and not item.get("parse_error"):
+                refs = self.check_repo_references(item["ROOTFS_REPO"], viewer_username=uname, exclude_profile_id=item["id"])
+                item["repo_shared_others"] = [r for r in refs if not r["same_owner"]]
+                item["repo_shared_count"] = len(refs)
+            else:
+                item["repo_shared_others"] = []
+                item["repo_shared_count"] = 0
+            visible.append(item)
+        return visible
+
+    def get_profile(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if "/" in profile_id or "\\" in profile_id or ".." in profile_id:
             raise ValueError("非法的 Profile 标识")
         path = self.profiles_dir / profile_id
         if not path.is_file() or not path.name.endswith(".conf"):
             raise FileNotFoundError(f"Profile 不存在: {profile_id}")
-        return parse_profile_file(path)
+        prof = parse_profile_file(path)
+        if user is not None and not can_view_profile(prof, user.get("username")):
+            raise PermissionError("无权访问该私有 Profile")
+        prof["can_edit"] = can_edit_profile(prof, user) if user else False
+        return prof
 
-    def get_profile_detail(self, profile_id: str) -> Dict[str, Any]:
-        prof = self.get_profile(profile_id)
-        user = prof["SDK_USER"]
-        kernel_git = inspect_git_repo(prof.get("SDK_KERNEL_GIT_DIR", ""), user)
-        repo_git = inspect_git_repo(prof.get("ROOTFS_REPO", ""), user)
-        ko_preview = self.preview_ko_rules(profile_id)
+    def create_profile(self, params: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+        raw_name = str(params.get("name") or "").strip()
+        clean = re.sub(r"\.local\.conf$", "", raw_name, flags=re.I)
+        clean = re.sub(r"\.conf$", "", clean, flags=re.I).strip()
+        if not clean or not re.match(r"^[A-Za-z0-9._-]+$", clean):
+            raise ValueError("Profile 名称仅允许字母、数字、点、下划线和连字符")
+
+        fname = f"{clean}.local.conf"
+        target_path = self.profiles_dir / fname
+        if target_path.exists():
+            raise ValueError(f"Profile 文件已存在: {fname}，请更换名称或直接编辑已有配置")
+
+        visibility = str(params.get("visibility") or "public").strip().lower()
+        if visibility not in ("public", "private"):
+            raise ValueError("可见性必须为 public 或 private")
+
+        desc = str(params.get("desc") or f"{clean} SDK 配置").strip()
+        chip = str(params.get("chip_family") or "rk3588").strip()
+        sdk_dir = str(params.get("sdk_dir") or "").strip()
+        sdk_user = str(params.get("sdk_user") or "").strip()
+        rootfs_repo = str(params.get("rootfs_repo") or "").strip()
+        sdk_rootfs_out = str(params.get("sdk_rootfs_out") or "").strip()
+        sdk_kgit = str(params.get("sdk_kernel_git_dir") or "").strip()
+        sdk_update_img = str(params.get("sdk_update_img_path") or "").strip()
+        release_out = str(params.get("release_out_dir") or "").strip()
+        cmd_uboot = str(params.get("cmd_uboot") if params.get("cmd_uboot") is not None else "./build.sh uboot").strip()
+        cmd_kernel = str(params.get("cmd_kernel") if params.get("cmd_kernel") is not None else "./build.sh kernel").strip()
+        cmd_firmware = str(params.get("cmd_firmware") if params.get("cmd_firmware") is not None else "./build.sh firmware").strip()
+        cmd_updateimg = str(params.get("cmd_updateimg") if params.get("cmd_updateimg") is not None else "./build.sh updateimg").strip()
+
+        def _q(val: str) -> str:
+            escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+            return f'"{escaped}"'
+
+        if sdk_dir and not sdk_rootfs_out:
+            sdk_rootfs_out = os.path.join(sdk_dir, "rockdev", "rootfs.ext4")
+        if sdk_dir and not sdk_update_img:
+            sdk_update_img = os.path.join(sdk_dir, "rockdev", "update.img")
+
+        owner = user["username"]
+        content = (
+            f"# 由 Web 控制台创建 (创建者: {owner}, 可见性: {visibility})\n\n"
+            f"PROFILE_NAME={_q(clean)}\n"
+            f"PROFILE_DESC={_q(desc)}\n"
+            f"CHIP_FAMILY={_q(chip)}\n"
+            f"PROFILE_VISIBILITY={_q(visibility)}\n"
+            f"PROFILE_OWNER={_q(owner)}\n\n"
+            f"SDK_DIR={_q(sdk_dir)}\n"
+            f"SDK_USER={_q(sdk_user)}\n"
+            f"ROOTFS_REPO={_q(rootfs_repo)}\n"
+            f"SDK_ROOTFS_OUT={_q(sdk_rootfs_out)}\n"
+            f"SDK_KERNEL_GIT_DIR={_q(sdk_kgit)}\n"
+            f"SDK_UPDATE_IMG_PATH={_q(sdk_update_img)}\n\n"
+            f"SDK_BUILD_UBOOT_CMD={_q(cmd_uboot)}\n"
+            f"SDK_BUILD_KERNEL_CMD={_q(cmd_kernel)}\n"
+            f"SDK_BUILD_FIRMWARE_CMD={_q(cmd_firmware)}\n"
+            f"SDK_BUILD_UPDATEIMG_CMD={_q(cmd_updateimg)}\n\n"
+            f"KO_SYNC_BRANCH_MAP=(\n)\n"
+            f"KO_SYNC_MAP=(\n)\n"
+            f"KO_SYNC_STRICT=0\n\n"
+            f"WORK_BASE=\"/tmp/rootfs_kit_work\"\n"
+            f"RELEASE_OUT_DIR={_q(release_out)}\n"
+            f"ARCHIVE_UPDATE_IMG=1\n"
+            f"ARCHIVE_ROOTFS_IMG=0\n"
+            f"ARCHIVE_WARN_COUNT=5\n"
+            f"ARCHIVE_WARN_FREE_GB=50\n"
+            f"LFS_AUTO_THRESHOLD_MB=2\n"
+        )
+
+        self.write_config_file(f"profile:{fname}", content, user=user, allow_create=True)
+        prof = self.get_profile(fname, user=user)
+        refs = self.check_repo_references(rootfs_repo, viewer_username=owner, exclude_profile_id=fname) if rootfs_repo else []
+        return {"profile": prof, "repo_references": refs}
+
+    def delete_profile(self, profile_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        prof = self.get_profile(profile_id, user=user)
+        if not can_edit_profile(prof, user):
+            raise PermissionError("无权删除该 Profile（仅创建者或管理员可删除公开 Profile，私有 Profile 仅创建者可删除）")
+        path = Path(prof["file_path"])
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        bak = Path(f"{path}.bak.deleted_{stamp}")
+        shutil.move(str(path), str(bak))
+        chown_to_invoker(bak)
+        return {"ok": True, "deleted": profile_id, "backup_path": str(bak)}
+
+    def get_profile_detail(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        prof = self.get_profile(profile_id, user=user)
+        sdk_user = prof["SDK_USER"]
+        kernel_git = inspect_git_repo(prof.get("SDK_KERNEL_GIT_DIR", ""), sdk_user)
+        repo_git = inspect_git_repo(prof.get("ROOTFS_REPO", ""), sdk_user)
+        ko_preview = self.preview_ko_rules(profile_id, user=user)
         sdk_lock = probe_resource_lock("sdk", prof.get("SDK_DIR", ""))
         repo_lock = probe_resource_lock("repo", prof.get("ROOTFS_REPO", ""))
+        viewer = user.get("username") if user else None
+        repo_refs = self.check_repo_references(prof.get("ROOTFS_REPO", ""), viewer_username=viewer, exclude_profile_id=profile_id)
         return {
             "profile": prof,
             "kernel_git": kernel_git,
             "repo_git": repo_git,
             "ko_preview": ko_preview,
+            "repo_references": repo_refs,
             "locks": {
                 "sdk": sdk_lock,
                 "repo": repo_lock,
             },
         }
 
-    def checkout_branch(self, profile_id: str, kind: str, target: str) -> Dict[str, Any]:
+    def checkout_branch(self, profile_id: str, kind: str, target: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if kind not in ("kernel", "repo"):
             raise ValueError("kind 必须为 kernel 或 repo")
         target = (target or "").strip()
         if not target or any(c in target for c in ("\n", "\r", "\x00", ";", "&", "|", "$", "`")):
             raise ValueError("分支名称非法")
 
-        prof = self.get_profile(profile_id)
-        user = prof["SDK_USER"]
+        prof = self.get_profile(profile_id, user=user)
+        sdk_user = prof["SDK_USER"]
+        actor = (user.get("username") if user else "") or sdk_user
         if kind == "kernel":
             repo_dir = prof.get("SDK_KERNEL_GIT_DIR", "")
-            lock_hit = probe_resource_lock("sdk", prof.get("SDK_DIR", ""))
-            if lock_hit:
-                raise RuntimeError(f"SDK 正在被并发任务占用 (PID={lock_hit.get('PID')}, 阶段={lock_hit.get('STAGE')})，禁止切换分支")
+            lock_kind, lock_target = "sdk", prof.get("SDK_DIR", "")
         else:
             repo_dir = prof.get("ROOTFS_REPO", "")
-            lock_hit = probe_resource_lock("repo", repo_dir)
-            if lock_hit:
-                raise RuntimeError(f"数据仓正在被并发任务占用 (PID={lock_hit.get('PID')}, 阶段={lock_hit.get('STAGE')})，禁止切换分支")
+            lock_kind, lock_target = "repo", repo_dir
 
         if not repo_dir or not os.path.isdir(repo_dir):
             raise FileNotFoundError(f"仓库目录不存在: {repo_dir}")
 
-        # Safety check: refuse if working tree is dirty
-        p_st = run_as_user(user, ["git", "-C", repo_dir, "status", "--porcelain"], timeout=15)
-        dirty_lines = [ln for ln in p_st.stdout.splitlines() if ln.strip()]
-        if dirty_lines:
-            raise RuntimeError(f"仓库存在 {len(dirty_lines)} 项未提交改动，已阻止切换分支，请先手动处理工作区。")
+        lock_fd = -1
+        if lock_target:
+            lock_fd, _ = _acquire_brief_lock(
+                lock_kind,
+                lock_target,
+                {
+                    "PID": str(os.getpid()),
+                    "USER": actor,
+                    "PROFILE": prof["PROFILE_NAME"],
+                    "SDK_DIR": prof.get("SDK_DIR", ""),
+                    "REPO_DIR": prof.get("ROOTFS_REPO", ""),
+                    "STARTED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "STAGE": f"git_checkout_{kind}",
+                },
+            )
+        try:
+            # Safety check: refuse if working tree is dirty
+            p_st = run_as_user(sdk_user, ["git", "-C", repo_dir, "status", "--porcelain"], timeout=15)
+            dirty_lines = [ln for ln in p_st.stdout.splitlines() if ln.strip()]
+            if dirty_lines:
+                raise RuntimeError(f"仓库存在 {len(dirty_lines)} 项未提交改动，已阻止切换分支，请先手动处理工作区。")
 
-        env_extra = {"GIT_LFS_SKIP_SMUDGE": "1"} if kind == "repo" else {}
+            env_extra = {"GIT_LFS_SKIP_SMUDGE": "1"} if kind == "repo" else {}
 
-        # Distinguish remote branch ref (refs/remotes/<target>) vs local branch
-        p_is_remote = run_as_user(
-            user,
-            ["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", f"refs/remotes/{target}"],
-            env_extra=env_extra,
-            timeout=10,
-        )
-        if p_is_remote.returncode == 0:
-            local_name = target.split("/", 1)[1] if "/" in target else target
-            # Check if local branch already exists
-            p_has_local = run_as_user(
-                user,
-                ["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{local_name}"],
+            # Distinguish remote branch ref (refs/remotes/<target>) vs local branch
+            p_is_remote = run_as_user(
+                sdk_user,
+                ["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", f"refs/remotes/{target}"],
                 env_extra=env_extra,
                 timeout=10,
             )
-            if p_has_local.returncode == 0:
-                cmd = ["git", "-C", repo_dir, "checkout", local_name]
+            if p_is_remote.returncode == 0:
+                local_name = target.split("/", 1)[1] if "/" in target else target
+                p_has_local = run_as_user(
+                    sdk_user,
+                    ["git", "-C", repo_dir, "show-ref", "--verify", "--quiet", f"refs/heads/{local_name}"],
+                    env_extra=env_extra,
+                    timeout=10,
+                )
+                if p_has_local.returncode == 0:
+                    cmd = ["git", "-C", repo_dir, "checkout", local_name]
+                else:
+                    cmd = ["git", "-C", repo_dir, "checkout", "-b", local_name, "--track", target]
             else:
-                cmd = ["git", "-C", repo_dir, "checkout", "-b", local_name, "--track", target]
-        else:
-            cmd = ["git", "-C", repo_dir, "checkout", target]
+                cmd = ["git", "-C", repo_dir, "checkout", target]
 
-        p_co = run_as_user(user, cmd, env_extra=env_extra, timeout=60)
-        if p_co.returncode != 0:
-            err = (p_co.stderr or p_co.stdout or "").strip()
-            raise RuntimeError(f"切换分支失败: {err}")
+            p_co = run_as_user(sdk_user, cmd, env_extra=env_extra, timeout=60)
+            if p_co.returncode != 0:
+                err = (p_co.stderr or p_co.stdout or "").strip()
+                raise RuntimeError(f"切换分支失败: {err}")
 
-        updated = inspect_git_repo(repo_dir, user)
-        return {
-            "kind": kind,
-            "target": target,
-            "output": (p_co.stdout + "\n" + p_co.stderr).strip(),
-            "git": updated,
-        }
+            updated = inspect_git_repo(repo_dir, sdk_user)
+            return {
+                "kind": kind,
+                "target": target,
+                "output": (p_co.stdout + "\n" + p_co.stderr).strip(),
+                "git": updated,
+            }
+        finally:
+            if lock_fd >= 0:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    os.close(lock_fd)
+                except Exception:
+                    pass
 
-    def preview_ko_rules(self, profile_id: str, kver: Optional[str] = None) -> Dict[str, Any]:
+    def preview_ko_rules(self, profile_id: str, kver: Optional[str] = None, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Invoke scripts/lib_ko.sh directly so Web preview matches release_build.sh 100%."""
-        prof = self.get_profile(profile_id)
+        prof = self.get_profile(profile_id, user=user)
         if not kver:
             kgit = prof.get("SDK_KERNEL_GIT_DIR", "")
             krel = os.path.join(kgit, "include", "config", "kernel.release") if kgit else ""
@@ -759,8 +997,8 @@ done
             pass
         return kv
 
-    def list_archives(self, profile_filter: Optional[str] = None) -> List[Dict[str, Any]]:
-        profiles = self.list_profiles()
+    def list_archives(self, profile_filter: Optional[str] = None, user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        profiles = self.list_profiles(user=user)
         seen_roots = set()
         items: List[Dict[str, Any]] = []
 
@@ -840,11 +1078,11 @@ done
         items.sort(key=lambda x: x["release"], reverse=True)
         return items
 
-    def resolve_archive_file(self, profile_safe: str, release: str, filename: str) -> Path:
+    def resolve_archive_file(self, profile_safe: str, release: str, filename: str, user: Optional[Dict[str, Any]] = None) -> Path:
         for seg in (profile_safe, release, filename):
             if not seg or "/" in seg or "\\" in seg or ".." in seg:
                 raise ValueError("非法的归档文件路径参数")
-        for p in self.list_profiles():
+        for p in self.list_profiles(user=user):
             if p.get("parse_error"):
                 continue
             if p["profile_safe"] != profile_safe and p["id"] != profile_safe:
@@ -857,24 +1095,25 @@ done
                 return candidate
         raise FileNotFoundError("指定的归档文件不存在")
 
-    def list_editable_configs(self) -> List[Dict[str, Any]]:
-        """List whitelisted editable config files: profiles/*.local.conf and linked repo ko_sync.conf."""
+    def list_editable_configs(self, user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """List visible whitelisted config files: visible profiles/*.local.conf and linked repo ko_sync.conf."""
         items: List[Dict[str, Any]] = []
-        if self.profiles_dir.is_dir():
-            for p in sorted(self.profiles_dir.glob("*.conf")):
-                if p.name.endswith(".example") or ".bak" in p.name:
-                    continue
-                items.append({
-                    "key": f"profile:{p.name}",
-                    "kind": "profile",
-                    "name": p.name,
-                    "path": str(p),
-                    "writable": p.name.endswith(".local.conf"),
-                    "exists": True,
-                })
+        visible_profiles = self.list_profiles(user=user)
+        for prof in visible_profiles:
+            items.append({
+                "key": f"profile:{prof['id']}",
+                "kind": "profile",
+                "name": prof["id"],
+                "profile_name": prof.get("PROFILE_NAME", prof["id"]),
+                "visibility": prof.get("visibility", "public"),
+                "owner": prof.get("owner", ""),
+                "path": prof["file_path"],
+                "writable": bool(prof.get("can_edit", False)),
+                "exists": True,
+            })
 
         seen_repos = set()
-        for prof in self.list_profiles():
+        for prof in visible_profiles:
             if prof.get("parse_error"):
                 continue
             repo_dir = prof.get("ROOTFS_REPO", "")
@@ -891,38 +1130,60 @@ done
                 "name": f"{prof['PROFILE_NAME']} / ko_sync.conf",
                 "profile_id": prof["id"],
                 "path": str(ko_file),
-                "writable": True,
+                "writable": bool(prof.get("can_edit", False) or (user and user.get("role") == "admin")),
                 "exists": ko_file.is_file(),
             })
         return items
 
-    def _resolve_config_target(self, key: str) -> Tuple[Path, str, str]:
-        """Return (path, kind, owner_user) for a whitelisted config key."""
+    def _resolve_config_target(
+        self,
+        key: str,
+        user: Optional[Dict[str, Any]] = None,
+        allow_create: bool = False,
+    ) -> Tuple[Path, str, str]:
+        """Return (path, kind, owner_user) for a whitelisted config key with ownership checks."""
         if key.startswith("profile:"):
             fname = key[len("profile:"):]
             if not re.match(r"^[A-Za-z0-9._-]+\.local\.conf$", fname):
                 raise ValueError("仅允许编辑或新建 profiles/<名称>.local.conf 文件")
-            return self.profiles_dir / fname, "profile", _default_sdk_user()
+            path = self.profiles_dir / fname
+            if path.is_file():
+                prof = self.get_profile(fname, user=user)
+                if user is not None and not can_edit_profile(prof, user):
+                    raise PermissionError("无权修改该 Profile（仅创建者或管理员可编辑公开 Profile，私有 Profile 仅创建者可编辑）")
+            elif not allow_create and user is not None and user.get("role") != "admin":
+                raise PermissionError("请使用“新建 Profile”入口创建新的本地配置")
+            return path, "profile", _default_sdk_user()
         if key.startswith("ko_sync:"):
             pid = key[len("ko_sync:"):]
-            prof = self.get_profile(pid)
+            prof = self.get_profile(pid, user=user)
+            if user is not None and not (can_edit_profile(prof, user) or user.get("role") == "admin"):
+                raise PermissionError("无权修改该数据仓的 ko_sync.conf")
             repo_dir = prof.get("ROOTFS_REPO", "")
             if not repo_dir or not os.path.isdir(repo_dir):
                 raise ValueError("该 Profile 未配置有效的 ROOTFS_REPO 目录")
             return Path(os.path.realpath(repo_dir)) / "ko_sync.conf", "ko_sync", prof["SDK_USER"]
         raise ValueError("未知配置键")
 
-    def read_config_file(self, key: str) -> Dict[str, Any]:
-        # Allow read-only view of non-local .conf too
+    def read_config_file(self, key: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if key.startswith("profile:"):
             fname = key[len("profile:"):]
             if "/" in fname or "\\" in fname or ".." in fname or not fname.endswith(".conf"):
                 raise ValueError("非法配置文件名")
             path = self.profiles_dir / fname
-            writable = fname.endswith(".local.conf")
-            content = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+            if path.is_file():
+                prof = self.get_profile(fname, user=user)
+                writable = can_edit_profile(prof, user) if user else fname.endswith(".local.conf")
+                content = path.read_text(encoding="utf-8", errors="replace")
+            else:
+                writable = fname.endswith(".local.conf")
+                content = ""
             return {"key": key, "kind": "profile", "path": str(path), "writable": writable, "exists": path.is_file(), "content": content}
-        path, kind, _ = self._resolve_config_target(key)
+        path, kind, _ = self._resolve_config_target(key, user=None)
+        # Verify visibility on linked profile
+        pid = key[len("ko_sync:"):]
+        prof = self.get_profile(pid, user=user)
+        writable = bool(can_edit_profile(prof, user) or (user and user.get("role") == "admin"))
         if path.is_file():
             content = path.read_text(encoding="utf-8", errors="replace")
         else:
@@ -933,10 +1194,16 @@ done
                 "# 示例:\n"
                 "# kernel/drivers/net/wireless/broadcom/brcm80211/brcmutil/brcmutil.ko:/root/brcmutil.ko\n"
             )
-        return {"key": key, "kind": kind, "path": str(path), "writable": True, "exists": path.is_file(), "content": content}
+        return {"key": key, "kind": kind, "path": str(path), "writable": writable, "exists": path.is_file(), "content": content}
 
-    def write_config_file(self, key: str, content: str) -> Dict[str, Any]:
-        path, kind, owner_user = self._resolve_config_target(key)
+    def write_config_file(
+        self,
+        key: str,
+        content: str,
+        user: Optional[Dict[str, Any]] = None,
+        allow_create: bool = False,
+    ) -> Dict[str, Any]:
+        path, kind, owner_user = self._resolve_config_target(key, user=user, allow_create=allow_create)
         # Normalize to pure Unix LF
         norm_content = (content or "").replace("\r\n", "\n").replace("\r", "\n")
         if norm_content and not norm_content.endswith("\n"):

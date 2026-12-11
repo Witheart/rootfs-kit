@@ -7,6 +7,9 @@ PROFILE_NAME="example-rk-sdk"
 PROFILE_DESC="示例 RK3588/RK3568 SDK 配置"
 # 芯片平台标识（如 rk3588 / rk3568）
 CHIP_FAMILY="rk3588"
+# Web 端可见性（"public" 团队共享 / "private" 仅创建者自己可见）与所属账号（留空为公共共享）
+PROFILE_VISIBILITY="public"
+PROFILE_OWNER=""
 
 # === 2. SDK 与数据仓路径 ===
 # SDK 根目录；留空 "" 表示“无 SDK 独立模式”（仅构建 rootfs.ext4，跳过 uboot/kernel/firmware/updateimg）

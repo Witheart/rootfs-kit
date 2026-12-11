@@ -16,6 +16,48 @@ from typing import Any, Dict, List, Optional, Tuple
 PBKDF2_ITERATIONS = 200000
 SESSION_TTL_SECONDS = 24 * 3600
 
+DEFAULT_PREFERENCES: Dict[str, Any] = {
+    "default_board": "",
+    "default_profile": "",
+    "git_push_user": "",
+    "build_uboot": True,
+    "build_kernel": True,
+    "sync_ko": True,
+    "build_firmware": True,
+    "build_updateimg": True,
+    "backup_existing": True,
+    "archive_update": True,
+    "archive_rootfs": False,
+    "nm_policy": "ask",
+    "trash_policy": "ask",
+}
+
+
+def normalize_preferences(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    out = dict(DEFAULT_PREFERENCES)
+    if not isinstance(raw, dict):
+        return out
+    for k in ("default_board", "default_profile", "git_push_user"):
+        if k in raw and raw[k] is not None:
+            out[k] = str(raw[k]).strip()
+    for k in (
+        "build_uboot",
+        "build_kernel",
+        "sync_ko",
+        "build_firmware",
+        "build_updateimg",
+        "backup_existing",
+        "archive_update",
+        "archive_rootfs",
+    ):
+        if k in raw:
+            out[k] = bool(raw[k])
+    for k in ("nm_policy", "trash_policy"):
+        val = str(raw.get(k, out[k])).strip()
+        if val in ("ask", "keep", "clean"):
+            out[k] = val
+    return out
+
 
 def now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
@@ -68,6 +110,7 @@ def sanitize_user_public(rec: Dict[str, Any]) -> Dict[str, Any]:
         "git_name": rec.get("git_name", ""),
         "git_email": rec.get("git_email", ""),
         "must_change_password": bool(rec.get("must_change_password", False)),
+        "preferences": normalize_preferences(rec.get("preferences")),
         "created_at": rec.get("created_at", ""),
         "updated_at": rec.get("updated_at", ""),
     }
@@ -224,6 +267,7 @@ class AuthManager:
                     "git_name": eff_git_name,
                     "git_email": eff_git_email,
                     "must_change_password": True if must_change_password is None else bool(must_change_password),
+                    "preferences": normalize_preferences(None),
                     "salt": salt,
                     "password_hash": pwhash,
                     "iterations": iters,
@@ -252,6 +296,39 @@ class AuthManager:
             self._save_locked()
             return sanitize_user_public(rec)
 
+    def update_profile_and_preferences(
+        self,
+        username: str,
+        display_name: Optional[str] = None,
+        git_name: Optional[str] = None,
+        git_email: Optional[str] = None,
+        preferences: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            rec = self._users.get(username)
+            if not rec:
+                raise KeyError("用户不存在")
+            rec = dict(rec)
+            if display_name is not None and display_name.strip():
+                rec["display_name"] = display_name.strip()
+            if git_name is not None or git_email is not None:
+                gn = (git_name if git_name is not None else rec.get("git_name", "")).strip()
+                ge = (git_email if git_email is not None else rec.get("git_email", "")).strip()
+                if not gn or not ge:
+                    raise ValueError("Git 姓名与 Git 邮箱不能为空")
+                if "@" not in ge or " " in ge:
+                    raise ValueError("Git 邮箱格式不正确")
+                rec["git_name"] = gn
+                rec["git_email"] = ge
+            if preferences is not None:
+                merged = dict(normalize_preferences(rec.get("preferences")))
+                merged.update(preferences)
+                rec["preferences"] = normalize_preferences(merged)
+            rec["updated_at"] = now_iso()
+            self._users[username] = rec
+            self._save_locked()
+            return sanitize_user_public(rec)
+
     def change_password(self, username: str, old_password: str, new_password: str) -> Dict[str, Any]:
         if not new_password or len(new_password) < 6:
             raise ValueError("新密码长度至少为 6 位")
@@ -268,6 +345,39 @@ class AuthManager:
             rec["password_hash"] = pwhash
             rec["iterations"] = iters
             rec["must_change_password"] = False
+            rec["updated_at"] = now_iso()
+            self._users[username] = rec
+            self._save_locked()
+            return sanitize_user_public(rec)
+
+    def update_profile_and_preferences(
+        self,
+        username: str,
+        display_name: Optional[str] = None,
+        git_name: Optional[str] = None,
+        git_email: Optional[str] = None,
+        preferences: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        with self._lock:
+            rec = self._users.get(username)
+            if not rec:
+                raise KeyError("用户不存在")
+            rec = dict(rec)
+            if display_name is not None and display_name.strip():
+                rec["display_name"] = display_name.strip()
+            if git_name is not None or git_email is not None:
+                gn = (git_name if git_name is not None else rec.get("git_name", "")).strip()
+                ge = (git_email if git_email is not None else rec.get("git_email", "")).strip()
+                if not gn or not ge:
+                    raise ValueError("Git 姓名与 Git 邮箱不能为空")
+                if "@" not in ge or " " in ge:
+                    raise ValueError("Git 邮箱格式不正确")
+                rec["git_name"] = gn
+                rec["git_email"] = ge
+            if preferences is not None:
+                merged = dict(normalize_preferences(rec.get("preferences")))
+                merged.update(preferences)
+                rec["preferences"] = normalize_preferences(merged)
             rec["updated_at"] = now_iso()
             self._users[username] = rec
             self._save_locked()

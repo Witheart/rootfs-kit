@@ -918,7 +918,7 @@ if [[ -n "$BOARD_HOST" ]]; then
 fi
 NEED_REPO_LOCK=0
 if [[ -n "$REPO_DIR" ]]; then
-    if [[ $FROM_GIT -eq 1 || $NO_EXTRACT -eq 0 || $AUTO_COMMIT -eq 1 ]]; then
+    if [[ $FROM_GIT -eq 1 || $NO_EXTRACT -eq 0 || $AUTO_COMMIT -eq 1 || $SYNC_KO -eq 1 ]]; then
         NEED_REPO_LOCK=1
     fi
 fi

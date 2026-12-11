@@ -200,6 +200,7 @@ code {
 .badge-success { background: rgba(16,185,129,0.18); color: #6ee7b7; }
 .badge-warn { background: rgba(245,158,11,0.18); color: #fcd34d; }
 .badge-danger { background: rgba(239,68,68,0.18); color: #fca5a5; }
+.badge-private { background: rgba(168,85,247,0.2); color: #d8b4fe; }
 
 /* Buttons */
 .btn {

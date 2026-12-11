@@ -154,13 +154,13 @@
 
     const isAdmin = state.user.role === 'admin';
     $('tab-btn-users').classList.toggle('hidden', !isAdmin);
-    $('btn-new-profile-cfg').classList.toggle('hidden', !isAdmin);
 
     if (state.user.must_change_password) {
       openChangePasswordModal(true);
       return;
     }
     $('chpw-modal').classList.add('hidden');
+    applyUserPreferencesToWizard();
     loadDashboard();
     startDashboardPoll();
   }
@@ -356,17 +356,26 @@
       $('dash-profiles').innerHTML = state.profiles.length
         ? state.profiles.map((p) => {
           const busy = p.sdk_locked || p.repo_locked;
+          const isPriv = p.visibility === 'private';
+          const sharedOthers = (p.repo_shared_others || []).length;
           return `
             <div class="profile-tile" onclick="window._selectProfileForWizard('${escHtml(p.id)}')">
               <div class="profile-tile-head">
                 <div class="profile-tile-title">${escHtml(p.PROFILE_NAME)}</div>
-                <span class="badge ${busy ? 'badge-warn' : 'badge-success'}">${busy ? '占用中' : '空闲'}</span>
+                <div class="inline-action" style="gap:4px">
+                  <span class="badge ${isPriv ? 'badge-private' : 'badge-neutral'}">${isPriv ? '私有' : '公开'}</span>
+                  <span class="badge ${busy ? 'badge-warn' : 'badge-success'}">${busy ? '占用中' : '空闲'}</span>
+                </div>
               </div>
               <div class="small muted mt-4">${escHtml(p.PROFILE_DESC || p.file_name)}</div>
-              <div class="mono small muted mt-8">芯片: ${escHtml(p.CHIP_FAMILY || '-')} · 数据仓: ${p.ROOTFS_REPO ? '已关联' : '未配置'}</div>
+              <div class="mono small muted mt-8">
+                芯片: ${escHtml(p.CHIP_FAMILY || '-')} · 数据仓: ${p.ROOTFS_REPO ? '已关联' : '未配置'}
+                ${p.owner ? ` · 归属: ${escHtml(p.owner)}` : ''}
+              </div>
+              ${sharedOthers ? `<div class="mt-4"><span class="badge badge-warn">⚠ 根文件仓库同时被 ${sharedOthers} 个其他账号/配置引用</span></div>` : ''}
             </div>`;
         }).join('')
-        : '<div class="card-body muted">profiles/ 下尚未找到 .local.conf 配置文件，请先在“配置与团队管理”中新建。</div>';
+        : '<div class="card-body muted">当前没有可见的 SDK Profile，点击右上角“+ 新建 Profile”即可创建。</div>';
 
       // Recent Jobs
       const rj = d.recent_jobs || [];
@@ -407,27 +416,258 @@
     setTimeout(() => selectJob(jobId), 80);
   };
 
+  // ---- Account-Bound Preferences & New Profile ----
+  function applyUserPreferencesToWizard() {
+    if (!state.user) return;
+    const prefs = state.user.preferences || {};
+    $('wiz-git-name').value = state.user.git_name || '';
+    $('wiz-git-email').value = state.user.git_email || '';
+    if (prefs.default_board) $('wiz-board-host').value = prefs.default_board;
+    if (prefs.git_push_user) $('wiz-git-push-user').value = prefs.git_push_user;
+    if (typeof prefs.build_uboot === 'boolean') $('wiz-build-uboot').checked = prefs.build_uboot;
+    if (typeof prefs.build_kernel === 'boolean') $('wiz-build-kernel').checked = prefs.build_kernel;
+    if (typeof prefs.sync_ko === 'boolean') $('wiz-sync-ko').checked = prefs.sync_ko;
+    if (typeof prefs.build_firmware === 'boolean') $('wiz-build-firmware').checked = prefs.build_firmware;
+    if (typeof prefs.build_updateimg === 'boolean') $('wiz-build-updateimg').checked = prefs.build_updateimg;
+    if (typeof prefs.backup_existing === 'boolean') $('wiz-backup-existing').checked = prefs.backup_existing;
+    if (typeof prefs.archive_update === 'boolean') $('wiz-archive-update').checked = prefs.archive_update;
+    if (typeof prefs.archive_rootfs === 'boolean') $('wiz-archive-rootfs').checked = prefs.archive_rootfs;
+    if (prefs.nm_policy) $('wiz-nm-policy').value = prefs.nm_policy;
+    if (prefs.trash_policy) $('wiz-trash-policy').value = prefs.trash_policy;
+  }
+
+  function formatRepoRefWarning(refs) {
+    const others = (refs || []).filter((r) => !r.same_owner);
+    const sameMine = (refs || []).filter((r) => r.same_owner);
+    if (!others.length && !sameMine.length) return '';
+    const parts = [];
+    if (others.length) {
+      const desc = others.map((r) => `${r.owner} (${r.profile_name})`).join('、');
+      parts.push(`<strong>⚠ 根文件系统仓库已被他人引用：</strong>${escHtml(desc)}。多人共用同一仓库目录切分支会相互干扰，且构建时仓库并发锁会互斥阻塞；建议各自克隆独立目录或使用 <code>git worktree</code>。`);
+    }
+    if (sameMine.length) {
+      const desc = sameMine.map((r) => r.profile_name).join('、');
+      parts.push(`<div class="small mt-4">提示：你自己的其他 Profile (${escHtml(desc)}) 也引用了该仓库。</div>`);
+    }
+    return parts.join('');
+  }
+
+  async function openPrefsModal() {
+    if (!state.user) return;
+    if (!state.profiles.length) {
+      try {
+        const d = await api('/api/profiles');
+        state.profiles = d.profiles || [];
+      } catch (_) {}
+    }
+    const prefs = state.user.preferences || {};
+    $('pf-display').value = state.user.display_name || '';
+    $('pf-git-name').value = state.user.git_name || '';
+    $('pf-git-email').value = state.user.git_email || '';
+    $('pf-default-board').value = prefs.default_board || '';
+    $('pf-git-push-user').value = prefs.git_push_user || '';
+    $('pf-build-uboot').checked = prefs.build_uboot !== false;
+    $('pf-build-kernel').checked = prefs.build_kernel !== false;
+    $('pf-sync-ko').checked = prefs.sync_ko !== false;
+    $('pf-build-firmware').checked = prefs.build_firmware !== false;
+    $('pf-build-updateimg').checked = prefs.build_updateimg !== false;
+    $('pf-backup-existing').checked = prefs.backup_existing !== false;
+    $('pf-archive-update').checked = prefs.archive_update !== false;
+    $('pf-archive-rootfs').checked = Boolean(prefs.archive_rootfs);
+    $('pf-nm-policy').value = prefs.nm_policy || 'ask';
+    $('pf-trash-policy').value = prefs.trash_policy || 'ask';
+
+    const sel = $('pf-default-profile');
+    sel.innerHTML = '<option value="">(不指定，按列表首项)</option>' + state.profiles.map((p) =>
+      `<option value="${escHtml(p.id)}">${escHtml(p.PROFILE_NAME)}${p.visibility === 'private' ? ' [私有]' : ''}</option>`
+    ).join('');
+    sel.value = prefs.default_profile || '';
+    $('pf-error').classList.add('hidden');
+    $('prefs-modal').classList.remove('hidden');
+  }
+
+  $('btn-open-prefs').addEventListener('click', openPrefsModal);
+  $('btn-wiz-prefs').addEventListener('click', openPrefsModal);
+  $('btn-git-edit-prefs').addEventListener('click', openPrefsModal);
+  $('pf-close').addEventListener('click', () => $('prefs-modal').classList.add('hidden'));
+  $('pf-cancel-btn').addEventListener('click', () => $('prefs-modal').classList.add('hidden'));
+
+  $('pf-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = $('pf-error');
+    errEl.classList.add('hidden');
+    try {
+      const res = await api('/api/auth/preferences', {
+        method: 'PUT',
+        body: {
+          display_name: $('pf-display').value.trim(),
+          git_name: $('pf-git-name').value.trim(),
+          git_email: $('pf-git-email').value.trim(),
+          preferences: {
+            default_profile: $('pf-default-profile').value,
+            default_board: $('pf-default-board').value.trim(),
+            git_push_user: $('pf-git-push-user').value.trim(),
+            build_uboot: $('pf-build-uboot').checked,
+            build_kernel: $('pf-build-kernel').checked,
+            sync_ko: $('pf-sync-ko').checked,
+            build_firmware: $('pf-build-firmware').checked,
+            build_updateimg: $('pf-build-updateimg').checked,
+            backup_existing: $('pf-backup-existing').checked,
+            archive_update: $('pf-archive-update').checked,
+            archive_rootfs: $('pf-archive-rootfs').checked,
+            nm_policy: $('pf-nm-policy').value,
+            trash_policy: $('pf-trash-policy').value,
+          },
+        },
+      });
+      state.user = res.user;
+      $('user-display').textContent = state.user.display_name || state.user.username;
+      applyUserPreferencesToWizard();
+      $('prefs-modal').classList.add('hidden');
+      showToast('个人偏好设置已保存（绑定在您的账号下）');
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  });
+
+  $('btn-save-wiz-prefs').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/auth/preferences', {
+        method: 'PUT',
+        body: {
+          git_name: $('wiz-git-name').value.trim() || state.user.git_name,
+          git_email: $('wiz-git-email').value.trim() || state.user.git_email,
+          preferences: {
+            default_profile: $('wiz-profile').value,
+            default_board: $('wiz-board-host').value.trim(),
+            git_push_user: $('wiz-git-push-user').value.trim(),
+            build_uboot: $('wiz-build-uboot').checked,
+            build_kernel: $('wiz-build-kernel').checked,
+            sync_ko: $('wiz-sync-ko').checked,
+            build_firmware: $('wiz-build-firmware').checked,
+            build_updateimg: $('wiz-build-updateimg').checked,
+            backup_existing: $('wiz-backup-existing').checked,
+            archive_update: $('wiz-archive-update').checked,
+            archive_rootfs: $('wiz-archive-rootfs').checked,
+            nm_policy: $('wiz-nm-policy').value,
+            trash_policy: $('wiz-trash-policy').value,
+          },
+        },
+      });
+      state.user = res.user;
+      showToast('已将当前向导选项保存为您的账号默认偏好');
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  });
+
+  function openNewProfileModal() {
+    $('np-form').reset();
+    $('np-chip').value = 'rk3588';
+    $('np-visibility').value = 'public';
+    $('np-cmd-uboot').value = './build.sh uboot';
+    $('np-cmd-kernel').value = './build.sh kernel';
+    $('np-cmd-firmware').value = './build.sh firmware';
+    $('np-cmd-updateimg').value = './build.sh updateimg';
+    $('np-repo-ref-warn').classList.add('hidden');
+    $('np-error').classList.add('hidden');
+    $('new-profile-modal').classList.remove('hidden');
+    setTimeout(() => $('np-name').focus(), 40);
+  }
+
+  $('btn-dash-new-profile').addEventListener('click', openNewProfileModal);
+  $('btn-wiz-new-profile').addEventListener('click', openNewProfileModal);
+  $('btn-new-profile-cfg').addEventListener('click', openNewProfileModal);
+  $('np-close').addEventListener('click', () => $('new-profile-modal').classList.add('hidden'));
+  $('np-cancel-btn').addEventListener('click', () => $('new-profile-modal').classList.add('hidden'));
+
+  async function checkNewProfileRepoRef() {
+    const repo = $('np-rootfs-repo').value.trim();
+    const warnEl = $('np-repo-ref-warn');
+    if (!repo) {
+      warnEl.classList.add('hidden');
+      return;
+    }
+    try {
+      const res = await api(`/api/repo-references?path=${encodeURIComponent(repo)}`);
+      const html = formatRepoRefWarning(res.references || []);
+      if (html) {
+        warnEl.innerHTML = html;
+        warnEl.classList.remove('hidden');
+      } else {
+        warnEl.classList.add('hidden');
+      }
+    } catch (_) {
+      warnEl.classList.add('hidden');
+    }
+  }
+  $('np-rootfs-repo').addEventListener('blur', checkNewProfileRepoRef);
+  $('np-rootfs-repo').addEventListener('change', checkNewProfileRepoRef);
+
+  $('np-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = $('np-error');
+    errEl.classList.add('hidden');
+    try {
+      const res = await api('/api/profiles', {
+        method: 'POST',
+        body: {
+          name: $('np-name').value.trim(),
+          desc: $('np-desc').value.trim(),
+          chip_family: $('np-chip').value.trim(),
+          visibility: $('np-visibility').value,
+          sdk_dir: $('np-sdk-dir').value.trim(),
+          rootfs_repo: $('np-rootfs-repo').value.trim(),
+          sdk_rootfs_out: $('np-rootfs-out').value.trim(),
+          release_out_dir: $('np-release-dir').value.trim(),
+          cmd_uboot: $('np-cmd-uboot').value.trim(),
+          cmd_kernel: $('np-cmd-kernel').value.trim(),
+          cmd_firmware: $('np-cmd-firmware').value.trim(),
+          cmd_updateimg: $('np-cmd-updateimg').value.trim(),
+        },
+      });
+      $('new-profile-modal').classList.add('hidden');
+      const others = (res.repo_references || []).filter((r) => !r.same_owner);
+      if (others.length) {
+        showToast(`已创建 Profile ${res.profile.PROFILE_NAME}（注意：其根文件仓库已被他人引用，请注意并发互斥）`, 'ok');
+      } else {
+        showToast(`已创建 Profile: ${res.profile.PROFILE_NAME}`);
+      }
+      state.profiles = [];
+      await loadDashboard(true);
+      switchView('wizard');
+      setTimeout(() => {
+        if ($('wiz-profile')) {
+          $('wiz-profile').value = res.profile.id;
+          loadWizardProfileDetail(res.profile.id);
+        }
+      }, 100);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  });
+
   // ---- Wizard ----
   async function initWizard() {
-    if (!state.profiles.length) {
-      const d = await api('/api/profiles');
-      state.profiles = d.profiles || [];
-    }
+    const d = await api('/api/profiles');
+    state.profiles = d.profiles || [];
     const sel = $('wiz-profile');
     const prev = sel.value;
-    sel.innerHTML = state.profiles.map((p) =>
-      `<option value="${escHtml(p.id)}">${escHtml(p.PROFILE_NAME)} — ${escHtml(p.PROFILE_DESC || p.file_name)}</option>`
-    ).join('');
+    const prefProf = (state.user && state.user.preferences && state.user.preferences.default_profile) || '';
+    sel.innerHTML = state.profiles.map((p) => {
+      const tag = p.visibility === 'private' ? '[私有] ' : '';
+      return `<option value="${escHtml(p.id)}">${tag}${escHtml(p.PROFILE_NAME)} — ${escHtml(p.PROFILE_DESC || p.file_name)}</option>`;
+    }).join('');
     if (prev && state.profiles.some((p) => p.id === prev)) {
       sel.value = prev;
+    } else if (prefProf && state.profiles.some((p) => p.id === prefProf)) {
+      sel.value = prefProf;
     }
+    applyUserPreferencesToWizard();
     if (sel.value) {
       await loadWizardProfileDetail(sel.value);
-    }
-    // Pre-fill Git author from logged-in user
-    if (state.user) {
-      if (!$('wiz-git-name').value && state.user.git_name) $('wiz-git-name').value = state.user.git_name;
-      if (!$('wiz-git-email').value && state.user.git_email) $('wiz-git-email').value = state.user.git_email;
     }
   }
 
@@ -494,12 +734,42 @@
       const kg = detail.kernel_git;
       const rg = detail.repo_git;
 
+      const visLabel = p.visibility === 'private' ? '私有 (仅自己可见)' : '公开 (团队共享)';
       $('wiz-profile-meta').innerHTML = `
+        <span>可见性: <code>${visLabel}</code>${p.owner ? ` (归属: <code>${escHtml(p.owner)}</code>)` : ''}</span>
         <span>SDK: <code class="mono">${escHtml(p.SDK_DIR || '无 SDK 独立模式')}</code></span>
         <span>数据仓: <code class="mono">${escHtml(p.ROOTFS_REPO || '未配置')}</code></span>
         <span>输出镜像: <code class="mono">${escHtml(p.SDK_ROOTFS_OUT || '默认')}</code></span>
         <span>执行用户: <code>${escHtml(p.SDK_USER)}</code></span>
       `;
+
+      // Repo shared reference warning
+      const refHtml = formatRepoRefWarning(detail.repo_references || []);
+      const refBox = $('wiz-repo-ref-warn');
+      if (refHtml) {
+        refBox.innerHTML = refHtml;
+        refBox.classList.remove('hidden');
+      } else {
+        refBox.classList.add('hidden');
+      }
+
+      // Active lock warning for SDK / Repo
+      const lkParts = [];
+      if (detail.locks && detail.locks.sdk) {
+        const l = detail.locks.sdk;
+        lkParts.push(`SDK 目录正被占用 (用户=${escHtml(l.USER || '?')}, 阶段=${escHtml(l.STAGE || '?')}, PID=${escHtml(l.PID || '?')})`);
+      }
+      if (detail.locks && detail.locks.repo) {
+        const l = detail.locks.repo;
+        lkParts.push(`根文件系统仓库正被占用 (用户=${escHtml(l.USER || '?')}, 阶段=${escHtml(l.STAGE || '?')}, PID=${escHtml(l.PID || '?')})`);
+      }
+      const lkBox = $('wiz-repo-lock-warn');
+      if (lkParts.length) {
+        lkBox.innerHTML = `<strong>🔒 并发锁占用提醒：</strong>${lkParts.join('；')}。正式构建或切分支将被并发锁拦截。`;
+        lkBox.classList.remove('hidden');
+      } else {
+        lkBox.classList.add('hidden');
+      }
 
       // Kernel Git
       if (kg && kg.is_git) {
@@ -540,22 +810,18 @@
       }
       fillBranchSelect($('wiz-repo-select'), rg);
 
-      // Default board
-      if (p.DEFAULT_BOARD && !$('wiz-board-host').value) {
-        $('wiz-board-host').value = p.DEFAULT_BOARD;
+      // Default board: prefer user account preference, fallback to Profile DEFAULT_BOARD
+      const userBoard = (state.user && state.user.preferences && state.user.preferences.default_board) || '';
+      if (!$('wiz-board-host').value) {
+        $('wiz-board-host').value = userBoard || p.DEFAULT_BOARD || '';
       }
 
-      // Repo warning & local git author
+      // Repo warning (Git author strictly uses logged-in account, never read from repo .git/config)
       $('wiz-no-repo-warn').classList.toggle('hidden', hasRepo);
-      if (rg && (rg.local_user_name || rg.local_user_email)) {
-        $('wiz-repo-local-author').textContent = `仓库本地配置: ${rg.local_user_name} <${rg.local_user_email}>`;
-      } else {
-        $('wiz-repo-local-author').textContent = hasRepo ? '仓库本地 .git/config 未配置提交人' : '';
+      if (state.user) {
+        if (!$('wiz-git-name').value) $('wiz-git-name').value = state.user.git_name || '';
+        if (!$('wiz-git-email').value) $('wiz-git-email').value = state.user.git_email || '';
       }
-
-      // Archive defaults
-      $('wiz-archive-update').checked = String(p.ARCHIVE_UPDATE_IMG || '1') === '1';
-      $('wiz-archive-rootfs').checked = String(p.ARCHIVE_ROOTFS_IMG || '0') === '1';
 
       renderKoPreview(detail.ko_preview);
       syncWizardVisibility();
@@ -1012,15 +1278,23 @@
       const res = await api('/api/configs');
       state.configs = res.configs || [];
       const listEl = $('cfg-file-list');
-      listEl.innerHTML = state.configs.map((c) => `
+      listEl.innerHTML = state.configs.map((c) => {
+        const badge = c.kind === 'profile'
+          ? (c.visibility === 'private' ? '<span class="badge badge-private">私有</span>' : '<span class="badge badge-neutral">公开</span>')
+          : '';
+        return `
         <button class="cfg-item ${c.key === state.selectedConfigKey ? 'active' : ''}" data-key="${escHtml(c.key)}">
-          <div><strong>${escHtml(c.name)}</strong></div>
-          <div class="small muted">${c.kind === 'profile' ? 'SDK Profile' : '分支 .ko 规则'}${c.exists ? '' : ' (尚未创建)'}</div>
-        </button>`).join('');
+          <div class="inline-action" style="justify-content:space-between">
+            <strong>${escHtml(c.name)}</strong>
+            ${badge}
+          </div>
+          <div class="small muted">${c.kind === 'profile' ? `SDK Profile${c.owner ? ` · ${escHtml(c.owner)}` : ''}` : '分支 .ko 规则'}${c.exists ? '' : ' (尚未创建)'}</div>
+        </button>`;
+      }).join('');
       listEl.querySelectorAll('.cfg-item').forEach((b) => {
         b.addEventListener('click', () => openConfigFile(b.dataset.key));
       });
-      if (!state.selectedConfigKey && state.configs.length) {
+      if ((!state.selectedConfigKey || !state.configs.some((c) => c.key === state.selectedConfigKey)) && state.configs.length) {
         openConfigFile(state.configs[0].key);
       }
       if (state.user.role === 'admin') loadUsers();
@@ -1039,59 +1313,29 @@
       $('cfg-cur-title').textContent = key;
       $('cfg-cur-path').textContent = res.path || '';
       $('cfg-textarea').value = res.content || '';
-      const canWrite = state.user.role === 'admin' && res.writable;
+      const canWrite = Boolean(res.writable);
       $('cfg-textarea').readOnly = !canWrite;
       $('btn-save-cfg').classList.toggle('hidden', !canWrite);
+      $('btn-del-profile-cfg').classList.toggle('hidden', !(canWrite && key.startsWith('profile:')));
       $('cfg-readonly-tip').classList.toggle('hidden', canWrite);
     } catch (err) {
       showToast(err.message, 'err');
     }
   }
 
-  $('btn-new-profile-cfg').addEventListener('click', () => {
-    const raw = prompt('请输入新 Profile 名称（将创建 profiles/<名称>.local.conf，例如 rk3568-clientA）：');
-    if (!raw) return;
-    const clean = raw.trim().replace(/\.local\.conf$/i, '').replace(/\.conf$/i, '');
-    if (!/^[A-Za-z0-9._-]+$/.test(clean)) {
-      showToast('名称仅允许字母、数字、点、下划线和连字符', 'err');
-      return;
+  $('btn-del-profile-cfg').addEventListener('click', async () => {
+    if (!state.selectedConfigKey || !state.selectedConfigKey.startsWith('profile:')) return;
+    const pid = state.selectedConfigKey.slice('profile:'.length);
+    if (!confirm(`确定要删除 Profile "${pid}" 吗？（旧文件会自动备份为 .bak.deleted_* 以便必要时恢复）`)) return;
+    try {
+      await api(`/api/profiles/${encodeURIComponent(pid)}`, { method: 'DELETE' });
+      showToast(`已删除 Profile ${pid}`);
+      state.selectedConfigKey = null;
+      state.profiles = [];
+      await loadConfigsAndAdmin();
+    } catch (err) {
+      showToast(err.message, 'err');
     }
-    const key = `profile:${clean}.local.conf`;
-    state.selectedConfigKey = key;
-    $('cfg-cur-title').textContent = `${key} (新建)`;
-    $('cfg-cur-path').textContent = `profiles/${clean}.local.conf`;
-    $('cfg-textarea').readOnly = false;
-    $('cfg-textarea').value =
-`PROFILE_NAME="${clean}"
-PROFILE_DESC="${clean} SDK 配置"
-CHIP_FAMILY="rk3588"
-
-SDK_DIR=""
-SDK_USER=""
-ROOTFS_REPO=""
-SDK_ROOTFS_OUT=""
-SDK_KERNEL_GIT_DIR=""
-SDK_UPDATE_IMG_PATH=""
-
-SDK_BUILD_UBOOT_CMD="./build.sh uboot"
-SDK_BUILD_KERNEL_CMD="./build.sh kernel"
-SDK_BUILD_FIRMWARE_CMD="./build.sh firmware"
-SDK_BUILD_UPDATEIMG_CMD="./build.sh updateimg"
-
-KO_SYNC_BRANCH_MAP=(
-)
-KO_SYNC_MAP=(
-)
-KO_SYNC_STRICT=0
-
-WORK_BASE="/tmp/rootfs_kit_work"
-RELEASE_OUT_DIR=""
-ARCHIVE_UPDATE_IMG=1
-ARCHIVE_ROOTFS_IMG=0
-DEFAULT_BOARD=""
-`;
-    $('btn-save-cfg').classList.remove('hidden');
-    $('cfg-readonly-tip').classList.add('hidden');
   });
 
   $('btn-save-cfg').addEventListener('click', async () => {

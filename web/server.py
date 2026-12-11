@@ -220,10 +220,10 @@ class RequestHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _handle_sse_stream(self, job_id: str) -> None:
-        job = self.ctx.jobs.get_job(job_id)
+    def _handle_sse_stream(self, job_id: str, user: Dict[str, Any]) -> None:
+        job = self.ctx.jobs.get_job(job_id, user=user)
         if not job:
-            self._send_json(404, {"error": "任务不存在"})
+            self._send_json(404, {"error": "任务不存在或无权访问"})
             return
 
         q, snap, log_text = job.subscribe()
@@ -297,11 +297,26 @@ class RequestHandler(BaseHTTPRequestHandler):
             if not user:
                 return
 
+            if path == "/api/auth/preferences":
+                self._send_json(200, {"user": user, "preferences": user.get("preferences", {})})
+                return
+
             if path == "/api/dashboard":
-                profiles = self.ctx.inspector.list_profiles()
-                locks = list_active_locks()
+                profiles = self.ctx.inspector.list_profiles(user=user)
+                all_raw = self.ctx.inspector._list_all_profiles_raw()
+                private_other_names = {
+                    p.get("PROFILE_NAME", "")
+                    for p in all_raw
+                    if p.get("visibility") == "private" and p.get("owner") and p.get("owner") != user["username"]
+                }
+                locks = []
+                for lk in list_active_locks():
+                    item = dict(lk)
+                    if item.get("profile") in private_other_names:
+                        item["profile"] = "(其他成员的私有 Profile)"
+                    locks.append(item)
                 disks = self.ctx.inspector.list_disk_usage(profiles)
-                jobs = self.ctx.jobs.list_jobs(limit=20)
+                jobs = self.ctx.jobs.list_jobs(limit=20, user=user)
                 active_jobs = [j for j in jobs if j["status"] in ("running", "waiting_input")]
                 self._send_json(200, {
                     "hostname": self.ctx.hostname,
@@ -315,33 +330,40 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/profiles":
-                self._send_json(200, {"profiles": self.ctx.inspector.list_profiles()})
+                self._send_json(200, {"profiles": self.ctx.inspector.list_profiles(user=user)})
+                return
+
+            if path == "/api/repo-references":
+                repo_path = qs.get("path", [""])[0]
+                exclude = qs.get("exclude", [None])[0]
+                refs = self.ctx.inspector.check_repo_references(repo_path, viewer_username=user["username"], exclude_profile_id=exclude)
+                self._send_json(200, {"path": repo_path, "references": refs})
                 return
 
             m = re.match(r"^/api/profiles/([^/]+)/detail$", path)
             if m:
                 pid = urllib.parse.unquote(m.group(1))
-                self._send_json(200, self.ctx.inspector.get_profile_detail(pid))
+                self._send_json(200, self.ctx.inspector.get_profile_detail(pid, user=user))
                 return
 
             m = re.match(r"^/api/profiles/([^/]+)/ko-preview$", path)
             if m:
                 pid = urllib.parse.unquote(m.group(1))
                 kver = qs.get("kver", [None])[0]
-                self._send_json(200, self.ctx.inspector.preview_ko_rules(pid, kver))
+                self._send_json(200, self.ctx.inspector.preview_ko_rules(pid, kver, user=user))
                 return
 
             if path == "/api/jobs":
                 limit = int(qs.get("limit", ["50"])[0] or "50")
-                self._send_json(200, {"jobs": self.ctx.jobs.list_jobs(limit=limit)})
+                self._send_json(200, {"jobs": self.ctx.jobs.list_jobs(limit=limit, user=user)})
                 return
 
             m = re.match(r"^/api/jobs/([^/]+)$", path)
             if m:
                 jid = urllib.parse.unquote(m.group(1))
-                job = self.ctx.jobs.get_job(jid)
+                job = self.ctx.jobs.get_job(jid, user=user)
                 if not job:
-                    self._send_json(404, {"error": "任务不存在"})
+                    self._send_json(404, {"error": "任务不存在或无权访问"})
                     return
                 self._send_json(200, {"job": job.to_summary(), "log": job.get_log_text()})
                 return
@@ -349,40 +371,40 @@ class RequestHandler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/jobs/([^/]+)/stream$", path)
             if m:
                 jid = urllib.parse.unquote(m.group(1))
-                self._handle_sse_stream(jid)
+                self._handle_sse_stream(jid, user)
                 return
 
             m = re.match(r"^/api/jobs/([^/]+)/log$", path)
             if m:
                 jid = urllib.parse.unquote(m.group(1))
-                job = self.ctx.jobs.get_job(jid)
+                job = self.ctx.jobs.get_job(jid, user=user)
                 if not job or not job.log_path.is_file():
-                    self._send_json(404, {"error": "日志文件不存在"})
+                    self._send_json(404, {"error": "日志文件不存在或无权访问"})
                     return
                 self._serve_file_range(job.log_path, download_name=f"rootfs-kit_{jid}.log")
                 return
 
             if path == "/api/archives":
                 pf = qs.get("profile", [None])[0]
-                self._send_json(200, {"archives": self.ctx.inspector.list_archives(pf)})
+                self._send_json(200, {"archives": self.ctx.inspector.list_archives(pf, user=user)})
                 return
 
             if path == "/api/archives/download":
                 pf = qs.get("profile", [""])[0]
                 rel = qs.get("release", [""])[0]
                 fname = qs.get("file", [""])[0]
-                fpath = self.ctx.inspector.resolve_archive_file(pf, rel, fname)
+                fpath = self.ctx.inspector.resolve_archive_file(pf, rel, fname, user=user)
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "archive.download", {"profile": pf, "release": rel, "file": fname})
                 self._serve_file_range(fpath)
                 return
 
             if path == "/api/configs":
-                self._send_json(200, {"configs": self.ctx.inspector.list_editable_configs()})
+                self._send_json(200, {"configs": self.ctx.inspector.list_editable_configs(user=user)})
                 return
 
             if path == "/api/configs/file":
                 key = qs.get("key", [""])[0]
-                self._send_json(200, self.ctx.inspector.read_config_file(key))
+                self._send_json(200, self.ctx.inspector.read_config_file(key, user=user))
                 return
 
             if path == "/api/users":
@@ -457,13 +479,26 @@ class RequestHandler(BaseHTTPRequestHandler):
             if not user:
                 return
 
+            if path == "/api/profiles":
+                body = self._read_json()
+                res = self.ctx.inspector.create_profile(body, user=user)
+                self.ctx.audit.log(
+                    user["username"],
+                    user["role"],
+                    self._client_ip(),
+                    "profile.create",
+                    {"profile": res["profile"]["id"], "visibility": res["profile"]["visibility"]},
+                )
+                self._send_json(201, res)
+                return
+
             m = re.match(r"^/api/profiles/([^/]+)/checkout$", path)
             if m:
                 pid = urllib.parse.unquote(m.group(1))
                 body = self._read_json()
                 kind = str(body.get("kind") or "")
                 target = str(body.get("target") or "")
-                res = self.ctx.inspector.checkout_branch(pid, kind, target)
+                res = self.ctx.inspector.checkout_branch(pid, kind, target, user=user)
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "git.checkout", {"profile": pid, "kind": kind, "target": target})
                 self._send_json(200, res)
                 return
@@ -501,9 +536,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/jobs/([^/]+)/respond$", path)
             if m:
                 jid = urllib.parse.unquote(m.group(1))
-                job = self.ctx.jobs.get_job(jid)
+                job = self.ctx.jobs.get_job(jid, user=user)
                 if not job:
-                    self._send_json(404, {"error": "任务不存在"})
+                    self._send_json(404, {"error": "任务不存在或无权访问"})
                     return
                 if user.get("role") != "admin" and job.operator != user["username"]:
                     self._send_json(403, {"error": "仅任务发起人或管理员可提交交互决策"})
@@ -518,9 +553,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/jobs/([^/]+)/cancel$", path)
             if m:
                 jid = urllib.parse.unquote(m.group(1))
-                job = self.ctx.jobs.get_job(jid)
+                job = self.ctx.jobs.get_job(jid, user=user)
                 if not job:
-                    self._send_json(404, {"error": "任务不存在"})
+                    self._send_json(404, {"error": "任务不存在或无权访问"})
                     return
                 if user.get("role") != "admin" and job.operator != user["username"]:
                     self._send_json(403, {"error": "仅任务发起人或管理员可中止任务"})
@@ -564,15 +599,28 @@ class RequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         try:
-            user = self._require_auth(admin_only=True)
+            user = self._require_auth()
             if not user:
+                return
+
+            if path == "/api/auth/preferences":
+                body = self._read_json()
+                updated = self.ctx.auth.update_profile_and_preferences(
+                    username=user["username"],
+                    display_name=body.get("display_name"),
+                    git_name=body.get("git_name"),
+                    git_email=body.get("git_email"),
+                    preferences=body.get("preferences"),
+                )
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "auth.preferences", {})
+                self._send_json(200, {"ok": True, "user": updated})
                 return
 
             if path == "/api/configs/file":
                 body = self._read_json()
                 key = str(body.get("key") or "")
                 content = str(body.get("content") or "")
-                res = self.ctx.inspector.write_config_file(key, content)
+                res = self.ctx.inspector.write_config_file(key, content, user=user)
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "config.write", {"key": key, "backup": res.get("backup_path", "")})
                 self._send_json(200, res)
                 return
@@ -580,6 +628,10 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json(404, {"error": "接口不存在"})
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})
+        except PermissionError as exc:
+            self._send_json(403, {"error": str(exc)})
+        except FileNotFoundError as exc:
+            self._send_json(404, {"error": str(exc)})
         except Exception as exc:
             self._send_json(500, {"error": str(exc)})
 
@@ -588,12 +640,23 @@ class RequestHandler(BaseHTTPRequestHandler):
         path = parsed.path
 
         try:
-            user = self._require_auth(admin_only=True)
+            user = self._require_auth()
             if not user:
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                res = self.ctx.inspector.delete_profile(pid, user=user)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "profile.delete", {"profile": pid})
+                self._send_json(200, res)
                 return
 
             m = re.match(r"^/api/users/([^/]+)$", path)
             if m:
+                if user.get("role") != "admin":
+                    self._send_json(403, {"error": "需要管理员权限"})
+                    return
                 target = urllib.parse.unquote(m.group(1))
                 if target == user["username"]:
                     self._send_json(400, {"error": "不能删除当前登录账号"})
@@ -604,8 +667,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
 
             self._send_json(404, {"error": "接口不存在"})
-        except KeyError as exc:
+        except (KeyError, FileNotFoundError) as exc:
             self._send_json(404, {"error": str(exc)})
+        except PermissionError as exc:
+            self._send_json(403, {"error": str(exc)})
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})
         except Exception as exc:

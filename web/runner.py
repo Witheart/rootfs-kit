@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .auth import chown_to_invoker, now_iso
-from .inspector import Inspector, chown_to_user
+from .inspector import Inspector, chown_to_user, probe_resource_lock
 
 EVENT_MARKER = "@@RK_EVENT@@"
 
@@ -60,10 +60,14 @@ class Job:
         commit_msg: str,
         cmd_display: str,
         log_path: Path,
+        profile_visibility: str = "public",
+        profile_owner: str = "",
     ) -> None:
         self.id = job_id
         self.profile_id = profile_id
         self.profile_name = profile_name
+        self.profile_visibility = profile_visibility
+        self.profile_owner = profile_owner
         self.mode = mode
         self.dry_run = dry_run
         self.operator = operator
@@ -98,6 +102,8 @@ class Job:
                 "id": self.id,
                 "profile_id": self.profile_id,
                 "profile_name": self.profile_name,
+                "profile_visibility": self.profile_visibility,
+                "profile_owner": self.profile_owner,
                 "mode": self.mode,
                 "dry_run": self.dry_run,
                 "operator": self.operator,
@@ -380,6 +386,8 @@ class JobManager:
                     commit_msg=rec.get("commit_msg", ""),
                     cmd_display=rec.get("cmd_display", ""),
                     log_path=log_path,
+                    profile_visibility=rec.get("profile_visibility", "public"),
+                    profile_owner=rec.get("profile_owner", ""),
                 )
                 job.status = rec.get("status", "failed")
                 if job.status in ("running", "waiting_input"):
@@ -404,21 +412,39 @@ class JobManager:
                 fh.write(line)
             chown_to_invoker(self.history_file)
 
-    def list_jobs(self, limit: int = 50) -> List[Dict[str, Any]]:
+    def _can_view_job(self, job: Job, user: Optional[Dict[str, Any]]) -> bool:
+        if user is None:
+            return True
+        if job.profile_visibility == "private":
+            owner = job.profile_owner or job.operator
+            return owner == user.get("username")
+        return True
+
+    def list_jobs(self, limit: int = 50, user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         with self._lock:
-            ids = list(reversed(self._history_order))[:limit]
-            jobs = [self._jobs[i] for i in ids if i in self._jobs]
+            ids = list(reversed(self._history_order))
+            jobs = []
+            for i in ids:
+                j = self._jobs.get(i)
+                if not j or not self._can_view_job(j, user):
+                    continue
+                jobs.append(j)
+                if len(jobs) >= limit:
+                    break
         return [j.to_summary() for j in jobs]
 
-    def get_job(self, job_id: str) -> Optional[Job]:
+    def get_job(self, job_id: str, user: Optional[Dict[str, Any]] = None) -> Optional[Job]:
         with self._lock:
-            return self._jobs.get(job_id)
+            job = self._jobs.get(job_id)
+        if job and user is not None and not self._can_view_job(job, user):
+            return None
+        return job
 
     def create_and_start_job(self, params: Dict[str, Any], user: Dict[str, Any]) -> Job:
         profile_id = str(params.get("profile_id") or "").strip()
         if not profile_id:
             raise ValueError("必须选择 SDK Profile")
-        prof = self.inspector.get_profile(profile_id)
+        prof = self.inspector.get_profile(profile_id, user=user)
 
         mode = str(params.get("mode") or "board").strip()
         if mode not in ("board", "board-img", "from-git"):
@@ -470,11 +496,11 @@ class JobManager:
 
         # Validate KO rules when sync_ko is enabled (unless force_no_ko confirmed)
         if sync_ko and not force_no_ko:
-            ko_info = self.inspector.preview_ko_rules(profile_id)
+            ko_info = self.inspector.preview_ko_rules(profile_id, user=user)
             if ko_info.get("rule_count", 0) == 0 and not ko_info.get("explicit_none", False):
                 raise ValueError("当前分支未匹配到任何 .ko 同步规则！请在配置中补充规则，或勾选“确认无 .ko 模块并继续”。")
 
-        # Validate Git extraction & author rules
+        # Validate Git extraction & author rules (default strictly from logged-in user account, never from repo .git/config)
         has_repo = bool(prof.get("ROOTFS_REPO") and os.path.isdir(prof["ROOTFS_REPO"]))
         will_extract = (mode != "from-git") and (not no_extract)
         will_commit = will_extract and (not no_commit)
@@ -482,23 +508,38 @@ class JobManager:
         if will_extract and not has_repo:
             raise ValueError("当前 Profile 未配置有效的 ROOTFS_REPO，默认开启差异提取无法继续！请先配置数据仓，或显式勾选“强制跳过差异提取”。")
 
-        git_author_name = str(params.get("git_author_name") or "").strip()
-        git_author_email = str(params.get("git_author_email") or "").strip()
-        git_push_user = str(params.get("git_push_user") or "").strip()
+        # Fast-fail concurrency lock check BEFORE spawning formal build (SDK / board / rootfs repo)
+        if not dry_run:
+            if prof.get("SDK_DIR"):
+                lk = probe_resource_lock("sdk", prof["SDK_DIR"])
+                if lk:
+                    raise RuntimeError(
+                        f"SDK 目录正被并发任务占用 (用户={lk.get('USER', '?')}, 阶段={lk.get('STAGE', '?')}, PID={lk.get('PID', '?')})，请等待完成后再试。"
+                    )
+            if mode == "board" and board_host:
+                lk = probe_resource_lock("board", board_host)
+                if lk:
+                    raise RuntimeError(
+                        f"开发板 {board_host} 正被并发任务占用 (用户={lk.get('USER', '?')}, 阶段={lk.get('STAGE', '?')}, PID={lk.get('PID', '?')})，禁止同时连接同一块板子！"
+                    )
+            need_repo_lock = has_repo and (mode == "from-git" or not no_extract or will_commit or sync_ko)
+            if need_repo_lock:
+                lk = probe_resource_lock("repo", prof["ROOTFS_REPO"])
+                if lk:
+                    raise RuntimeError(
+                        f"根文件系统仓库 ({prof['ROOTFS_REPO']}) 正被并发任务占用 (用户={lk.get('USER', '?')}, 阶段={lk.get('STAGE', '?')}, PID={lk.get('PID', '?')})，禁止并发读写同一仓库！"
+                    )
+
+        git_author_name = str(params.get("git_author_name") or user.get("git_name") or "").strip()
+        git_author_email = str(params.get("git_author_email") or user.get("git_email") or "").strip()
+        git_push_user = str(params.get("git_push_user") or (user.get("preferences") or {}).get("git_push_user") or "").strip()
         git_push_password = str(params.get("git_push_password") or "")
 
         git_author_display = ""
         if will_commit and has_repo:
             if not git_author_name or not git_author_email:
-                # Check strictly --local repo config (never fallback to ~/.gitconfig)
-                repo_git = self.inspector.get_profile_detail(profile_id)["repo_git"]
-                eff_name = git_author_name or repo_git.get("local_user_name", "")
-                eff_email = git_author_email or repo_git.get("local_user_email", "")
-                if not eff_name or not eff_email:
-                    raise ValueError("Git 提交人姓名或邮箱为空（且仓库本地 .git/config 未配置，已禁止回退 ~/.gitconfig），请填写提交人信息后再提交。")
-                git_author_display = f"{eff_name} <{eff_email}>"
-            else:
-                git_author_display = f"{git_author_name} <{git_author_email}>"
+                raise ValueError("当前登录账号未设置完整的 Git 姓名与邮箱（已禁止从根文件系统仓库读取），请先在“个人偏好设置”中完善 Git 身份。")
+            git_author_display = f"{git_author_name} <{git_author_email}>"
 
         # Prepare ephemeral secret files (0700 private dir, cleaned on exit)
         secret_dir = Path(tempfile.mkdtemp(prefix="rk_web_sec_", dir="/tmp"))
@@ -621,6 +662,8 @@ class JobManager:
             commit_msg=commit_msg,
             cmd_display=cmd_display,
             log_path=log_path,
+            profile_visibility=prof.get("visibility", "public"),
+            profile_owner=prof.get("owner", ""),
         )
 
         with self._lock:

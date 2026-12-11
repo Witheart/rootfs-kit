@@ -81,8 +81,9 @@
           </div>
         </div>
         <div class="inline-action">
-          <button id="btn-open-chpw" class="btn btn-ghost btn-sm flex-1">修改密码</button>
-          <button id="btn-logout" class="btn btn-ghost btn-sm flex-1">退出登录</button>
+          <button id="btn-open-prefs" class="btn btn-secondary btn-sm flex-1">个人偏好</button>
+          <button id="btn-open-chpw" class="btn btn-ghost btn-sm">改密</button>
+          <button id="btn-logout" class="btn btn-ghost btn-sm">退出</button>
         </div>
       </div>
     </aside>
@@ -134,8 +135,11 @@
 
         <div class="card mt-16">
           <div class="card-header">
-            <h3>SDK Profiles</h3>
-            <span class="muted small">点击卡片快速进入构建向导</span>
+            <div>
+              <h3>SDK Profiles</h3>
+              <span class="muted small">点击卡片进入构建向导 · 私有 Profile 仅自己可见</span>
+            </div>
+            <button id="btn-dash-new-profile" class="btn btn-primary btn-sm">+ 新建 Profile</button>
           </div>
           <div id="dash-profiles" class="profile-grid"></div>
         </div>
@@ -157,7 +161,9 @@
             <p class="muted">可视化配置 SDK 分支、.ko 同步规则、板端同步、差异提取与 Git 提交发布</p>
           </div>
           <div class="header-actions">
-            <button id="btn-reload-profile" class="btn btn-secondary">重新探测分支与 KO</button>
+            <button id="btn-wiz-new-profile" class="btn btn-primary btn-sm">+ 新建 Profile</button>
+            <button id="btn-wiz-prefs" class="btn btn-secondary btn-sm">个人偏好设置</button>
+            <button id="btn-reload-profile" class="btn btn-secondary btn-sm">重新探测分支与 KO</button>
           </div>
         </div>
 
@@ -176,6 +182,8 @@
                   </label>
                 </div>
                 <div id="wiz-profile-meta" class="meta-strip"></div>
+                <div id="wiz-repo-ref-warn" class="alert alert-warn mt-8 hidden"></div>
+                <div id="wiz-repo-lock-warn" class="alert alert-danger mt-8 hidden"></div>
 
                 <!-- Git 分支状态与一键切换 -->
                 <div class="grid-2 mt-12">
@@ -415,20 +423,20 @@
 
                 <div id="wiz-git-author-box" class="subcard mt-12">
                   <div class="subcard-title">
-                    <span>Git 提交人身份核对（不回退读取宿主机 ~/.gitconfig）</span>
-                    <span id="wiz-repo-local-author" class="small muted"></span>
+                    <span>Git 提交人身份（默认使用当前登录账号绑定身份，不从根文件系统仓库读取）</span>
+                    <button type="button" id="btn-git-edit-prefs" class="btn btn-ghost btn-xs">修改账号默认身份</button>
                   </div>
                   <div class="grid-2 mt-8">
                     <label class="field">
                       <span>本次提交人姓名 (--git-author-name)</span>
-                      <input type="text" id="wiz-git-name" placeholder="自动带入当前登录用户绑定身份" />
+                      <input type="text" id="wiz-git-name" placeholder="默认使用当前登录账号 Git 姓名" />
                     </label>
                     <label class="field">
                       <span>本次提交人邮箱 (--git-author-email)</span>
                       <input type="text" id="wiz-git-email" placeholder="you@example.com" />
                     </label>
                   </div>
-                  <p class="small muted mt-4">仅作用于本次提交，不会改动仓库本地 <code>.git/config</code> 或其他人的配置。</p>
+                  <p class="small muted mt-4">每次提交显式传入 <code>--git-author-name / --git-author-email</code>，绝不读取共享仓库 <code>.git/config</code> 或宿主机 <code>~/.gitconfig</code>。</p>
                 </div>
 
                 <div id="wiz-git-push-cred" class="subcard mt-12 hidden">
@@ -461,6 +469,7 @@
                 </label>
                 <div id="wiz-error" class="alert alert-danger mt-12 hidden"></div>
                 <div class="wizard-actions mt-12">
+                  <button type="button" id="btn-save-wiz-prefs" class="btn btn-ghost">存为我的默认偏好</button>
                   <button type="button" id="btn-start-dryrun" class="btn btn-secondary btn-lg">只读预检 (--dry-run)</button>
                   <button type="button" id="btn-start-build" class="btn btn-primary btn-lg">🚀 启动正式构建与发布</button>
                 </div>
@@ -577,7 +586,7 @@
             <div class="card">
               <div class="card-header">
                 <h3>配置文件</h3>
-                <button id="btn-new-profile-cfg" class="btn btn-primary btn-xs hidden">+ 新建 Profile</button>
+                <button id="btn-new-profile-cfg" class="btn btn-primary btn-xs">+ 新建 Profile</button>
               </div>
               <div id="cfg-file-list" class="cfg-list"></div>
             </div>
@@ -588,11 +597,12 @@
                   <div id="cfg-cur-path" class="small mono muted"></div>
                 </div>
                 <div class="header-actions">
+                  <button id="btn-del-profile-cfg" class="btn btn-danger btn-sm hidden">删除此 Profile</button>
                   <button id="btn-save-cfg" class="btn btn-primary btn-sm hidden">校验并保存 (bash -n)</button>
                 </div>
               </div>
               <div class="card-body">
-                <div id="cfg-readonly-tip" class="alert alert-info hidden">当前为只读模式（仅管理员可修改本地配置文件）。</div>
+                <div id="cfg-readonly-tip" class="alert alert-info hidden">当前为只读模式（仅创建者或管理员可修改此配置）。</div>
                 <div id="cfg-msg" class="alert hidden"></div>
                 <textarea id="cfg-textarea" class="code-editor" rows="24" spellcheck="false" placeholder="点击左侧配置文件加载内容..."></textarea>
               </div>
@@ -663,6 +673,159 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- 新建 Profile 模态框 -->
+  <div id="new-profile-modal" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width:680px;max-height:90vh;overflow-y:auto">
+      <div class="modal-header">
+        <div>
+          <span class="badge badge-info">SDK Profile</span>
+          <h3 class="mt-4">新建 SDK Profile 配置</h3>
+        </div>
+        <button id="np-close" class="btn btn-ghost btn-sm">取消</button>
+      </div>
+      <form id="np-form" class="modal-body form-stack">
+        <div class="grid-2">
+          <label class="field">
+            <span>Profile 名称 *（生成 profiles/&lt;名称&gt;.local.conf）</span>
+            <input type="text" id="np-name" required placeholder="例如 rk3588-mydev" />
+          </label>
+          <label class="field">
+            <span>芯片平台</span>
+            <input type="text" id="np-chip" value="rk3588" placeholder="rk3588 / rk3568" />
+          </label>
+        </div>
+        <div class="grid-2">
+          <label class="field">
+            <span>中文说明</span>
+            <input type="text" id="np-desc" placeholder="例如 客户A RK3588 开发副本" />
+          </label>
+          <label class="field">
+            <span>可见性 *</span>
+            <select id="np-visibility">
+              <option value="public">公开（团队所有账号可见）</option>
+              <option value="private">私有（仅自己可见，不对其他账号显示）</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>SDK 根目录 (SDK_DIR，留空为无 SDK 独立模式)</span>
+          <input type="text" id="np-sdk-dir" placeholder="例如 /path/to/RK3588_linux_5.10.160" />
+        </label>
+        <label class="field">
+          <span>根文件系统 Git 数据仓目录 (ROOTFS_REPO)</span>
+          <input type="text" id="np-rootfs-repo" placeholder="例如 /path/to/RK3588_rootfs" />
+        </label>
+        <div id="np-repo-ref-warn" class="alert alert-warn hidden"></div>
+        <div class="grid-2">
+          <label class="field">
+            <span>rootfs 输出路径（留空默认 &lt;SDK_DIR&gt;/rockdev/rootfs.ext4）</span>
+            <input type="text" id="np-rootfs-out" placeholder="可留空自动推导" />
+          </label>
+          <label class="field">
+            <span>发布归档目录 (RELEASE_OUT_DIR)</span>
+            <input type="text" id="np-release-dir" placeholder="可留空默认工具仓 out/" />
+          </label>
+        </div>
+        <details class="advanced-box">
+          <summary>SDK 编译命令配置（默认 Rockchip ./build.sh）</summary>
+          <div class="advanced-body grid-2">
+            <label class="field"><span>U-Boot 命令</span><input type="text" id="np-cmd-uboot" value="./build.sh uboot" /></label>
+            <label class="field"><span>Kernel 命令</span><input type="text" id="np-cmd-kernel" value="./build.sh kernel" /></label>
+            <label class="field"><span>firmware 命令</span><input type="text" id="np-cmd-firmware" value="./build.sh firmware" /></label>
+            <label class="field"><span>updateimg 命令</span><input type="text" id="np-cmd-updateimg" value="./build.sh updateimg" /></label>
+          </div>
+        </details>
+        <div id="np-error" class="alert alert-danger hidden"></div>
+        <div class="inline-action" style="justify-content:flex-end">
+          <button type="button" id="np-cancel-btn" class="btn btn-ghost">取消</button>
+          <button type="submit" class="btn btn-primary">创建并进入向导</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 个人偏好设置模态框（绑定账户而非 Profile） -->
+  <div id="prefs-modal" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width:640px;max-height:90vh;overflow-y:auto">
+      <div class="modal-header">
+        <div>
+          <span class="badge badge-info">账户个人设置</span>
+          <h3 class="mt-4">个人偏好与默认构建配置</h3>
+        </div>
+        <button id="pf-close" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+      <form id="pf-form" class="modal-body form-stack">
+        <p class="small muted">以下设置绑定在您的个人账号下，切换任何 Profile 时自动生效，不影响其他同事。</p>
+        <div class="grid-2">
+          <label class="field">
+            <span>显示名称</span>
+            <input type="text" id="pf-display" required />
+          </label>
+          <label class="field">
+            <span>个人常用默认 Profile</span>
+            <select id="pf-default-profile"></select>
+          </label>
+        </div>
+        <div class="grid-2">
+          <label class="field">
+            <span>个人 Git 提交姓名 *</span>
+            <input type="text" id="pf-git-name" required />
+          </label>
+          <label class="field">
+            <span>个人 Git 提交邮箱 *</span>
+            <input type="text" id="pf-git-email" required />
+          </label>
+        </div>
+        <div class="grid-2">
+          <label class="field">
+            <span>我的默认开发板 SSH 地址</span>
+            <input type="text" id="pf-default-board" placeholder="例如 root@192.168.x.x" />
+          </label>
+          <label class="field">
+            <span>默认 Git 推送用户名（可选，不保存密码）</span>
+            <input type="text" id="pf-git-push-user" placeholder="例如 yourname" />
+          </label>
+        </div>
+        <div class="subcard">
+          <div class="subcard-title"><span>默认构建勾选项</span></div>
+          <div class="check-grid mt-8">
+            <label class="inline-check"><input type="checkbox" id="pf-build-uboot" /><span>重编 U-Boot</span></label>
+            <label class="inline-check"><input type="checkbox" id="pf-build-kernel" /><span>重编 Kernel</span></label>
+            <label class="inline-check"><input type="checkbox" id="pf-sync-ko" /><span>同步 .ko 模块</span></label>
+            <label class="inline-check"><input type="checkbox" id="pf-build-firmware" /><span>重编 firmware</span></label>
+            <label class="inline-check"><input type="checkbox" id="pf-build-updateimg" /><span>重编 updateimg</span></label>
+            <label class="inline-check"><input type="checkbox" id="pf-backup-existing" /><span>备份旧镜像</span></label>
+            <label class="inline-check"><input type="checkbox" id="pf-archive-update" /><span>归档 update.img</span></label>
+            <label class="inline-check"><input type="checkbox" id="pf-archive-rootfs" /><span>独立归档 rootfs.ext4</span></label>
+          </div>
+          <div class="grid-2 mt-12">
+            <label class="field">
+              <span>默认 NetworkManager 策略</span>
+              <select id="pf-nm-policy">
+                <option value="ask">先不选（运行中弹窗决定）</option>
+                <option value="keep">保留网络配置</option>
+                <option value="clean">清空网络配置</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>默认用户垃圾桶策略</span>
+              <select id="pf-trash-policy">
+                <option value="ask">先不选（运行中弹窗决定）</option>
+                <option value="keep">保留垃圾桶文件</option>
+                <option value="clean">清空用户垃圾桶</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div id="pf-error" class="alert alert-danger hidden"></div>
+        <div class="inline-action" style="justify-content:flex-end">
+          <button type="button" id="pf-cancel-btn" class="btn btn-ghost">取消</button>
+          <button type="submit" class="btn btn-primary">保存个人偏好</button>
+        </div>
+      </form>
+    </div>
   </div>
 
   <!-- 首次登录强制改密 / 自助修改密码模态框 -->
