@@ -108,6 +108,114 @@ run_git_as_sdk_user() {
     fi
 }
 
+# Interactive branch viewer & optional safe switcher for SDK Kernel or ROOTFS Git repo.
+# Args: $1=label, $2=repo_path, $3=is_lfs_repo (1=use GIT_LFS_SKIP_SMUDGE=1)
+select_or_switch_branch() {
+    local label="$1"
+    local repo_path="$2"
+    local is_lfs="${3:-0}"
+    [[ -n "$repo_path" && -d "$repo_path" ]] || return 0
+    git -C "$repo_path" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+
+    local cur_br cur_sha dirty_cnt dirty_tag
+    cur_br="$(git -C "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'unknown')"
+    cur_sha="$(git -C "$repo_path" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+    dirty_cnt="$(git -C "$repo_path" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+    if [[ "$dirty_cnt" -gt 0 ]]; then
+        dirty_tag="${C_BYELLOW}[工作区有 ${dirty_cnt} 项未提交改动]${C_RESET}"
+    else
+        dirty_tag="${C_BGREEN}[工作区干净]${C_RESET}"
+    fi
+
+    # Collect local branches + remote branches (deduplicated)
+    local -a candidates=()
+    local -A seen=()
+    seen["$cur_br"]=1
+    local b
+    while IFS= read -r b; do
+        b="${b#\* }"
+        b="${b#"${b%%[![:space:]]*}"}"
+        [[ -n "$b" ]] || continue
+        [[ -n "${seen[$b]:-}" ]] && continue
+        seen["$b"]=1
+        candidates+=("$b")
+    done < <(git -C "$repo_path" branch --format='%(refname:short)' 2>/dev/null | sort)
+
+    while IFS= read -r b; do
+        [[ -n "$b" ]] || continue
+        [[ "$b" == "origin/HEAD" || "$b" == *"->"* ]] && continue
+        local short_b="${b#origin/}"
+        [[ "$short_b" == "HEAD" ]] && continue
+        [[ -n "${seen[$short_b]:-}" ]] && continue
+        seen["$short_b"]=1
+        candidates+=("origin/${short_b}")
+    done < <(git -C "$repo_path" branch -r --format='%(refname:short)' 2>/dev/null | sort)
+
+    ui_card_begin "${label} 分支确认"
+    ui_kv "仓库路径:" "$repo_path"
+    ui_kv "当前分支:" "${C_BGREEN}${cur_br}${C_RESET} @ ${C_DIM}${cur_sha}${C_RESET} ${dirty_tag}"
+    printf '%s│%s  %s[0]%s 保持当前分支 ${C_BOLD}%s${C_RESET} (回车默认)\n' "$C_CYAN" "$C_RESET" "$C_BGREEN" "$C_RESET" "$cur_br"
+    local i=1
+    for b in "${candidates[@]+"${candidates[@]}"}"; do
+        printf '%s│%s  %s[%d]%s 切换到 %s\n' "$C_CYAN" "$C_RESET" "$C_BCYAN" "$i" "$C_RESET" "$b"
+        i=$((i + 1))
+    done
+    ui_card_end
+
+    if [[ ${#candidates[@]} -eq 0 ]]; then
+        ui_info "${label} 仅有当前分支 ${cur_br}。"
+        return 0
+    fi
+
+    while :; do
+        read -r -p "${C_BCYAN}?${C_RESET} 请选择 ${label} 分支 ${C_BOLD}[0-$((i - 1))]${C_RESET} (回车保持 ${C_BOLD}${cur_br}${C_RESET}): " bchoice
+        [[ -z "$bchoice" ]] && bchoice="0"
+        if [[ ! "$bchoice" =~ ^[0-9]+$ ]] || (( bchoice < 0 || bchoice >= i )); then
+            ui_warn "无效编号，请输入 0 到 $((i - 1))。"
+            continue
+        fi
+        if (( bchoice == 0 )); then
+            ui_ok "${label} 保持当前分支: ${cur_br}"
+            return 0
+        fi
+        local target="${candidates[$((bchoice - 1))]}"
+        if [[ $DRY_RUN -eq 1 ]]; then
+            ui_info "[DRY-RUN] 模拟选择分支 ${target}（演练模式不执行实际 git checkout）"
+            return 0
+        fi
+        if [[ "$dirty_cnt" -gt 0 ]]; then
+            ui_err "${label} 工作区有 ${dirty_cnt} 项未提交改动，为防数据丢失拒绝自动切换分支！请先手动提交或清理后再切换。"
+            continue
+        fi
+        if [[ "$is_lfs" == "1" ]] && linfo="$(rk_probe_lock repo "$repo_path")"; then
+            ui_err "数据仓当前正被并发任务占用 (${linfo})，禁止切换分支！"
+            continue
+        fi
+        local lfs_env=""
+        [[ "$is_lfs" == "1" ]] && lfs_env="GIT_LFS_SKIP_SMUDGE=1 "
+        local esc_target=""
+        if [[ "$target" == origin/* ]]; then
+            local local_name="${target#origin/}"
+            printf -v esc_target '%q' "$local_name"
+            local esc_remote=""
+            printf -v esc_remote '%q' "$target"
+            ui_info "正在以 ${SDK_USER} 切换 ${label} 到远端跟踪分支 ${local_name}..."
+            if run_git_as_sdk_user "${lfs_env}git -C '$repo_path' checkout -b ${esc_target} --track ${esc_remote}"; then
+                ui_ok "${label} 已切换至分支: ${local_name}"
+                return 0
+            fi
+        else
+            printf -v esc_target '%q' "$target"
+            ui_info "正在以 ${SDK_USER} 切换 ${label} 到本地分支 ${target}..."
+            if run_git_as_sdk_user "${lfs_env}git -C '$repo_path' checkout ${esc_target}"; then
+                ui_ok "${label} 已切换至分支: ${target}"
+                return 0
+            fi
+        fi
+        ui_err "切换分支 ${target} 失败，请重新选择或按 0 保持当前分支。"
+    done
+}
+
 wizard_archive_overview() {
     local profile_safe
     profile_safe="$(printf '%s' "$PROFILE_NAME" | tr -c 'A-Za-z0-9._-' '_')"
@@ -137,9 +245,9 @@ MODE_SUBTITLE="正式发布模式 · 内核 flock 三锁并发防护 · 免板�
 ui_banner "rootfs-kit 嵌入式根文件系统发布向导" "$MODE_SUBTITLE"
 
 # ------------------------------------------------------------------
-# Step 1: Select SDK Profile (with live lock visibility)
+# Step 1: Select SDK Profile + Confirm/Switch SDK & ROOTFS branches
 # ------------------------------------------------------------------
-ui_step 1 5 "选择 SDK Profile（实时探测并发锁状态）"
+ui_step 1 5 "选择 SDK Profile 并确认/切换 Git 分支"
 
 declare -a PROFILE_FILES=()
 while IFS= read -r pf; do
@@ -203,6 +311,7 @@ SDK_USER="${SUDO_USER:-$(id -un)}"
 ROOTFS_REPO=""
 SDK_ROOTFS_OUT=""
 SDK_UPDATE_IMG_PATH=""
+SDK_KERNEL_GIT_DIR=""
 SDK_BUILD_UBOOT_CMD="./build.sh uboot"
 SDK_BUILD_KERNEL_CMD="./build.sh kernel"
 SDK_BUILD_FIRMWARE_CMD="./build.sh firmware"
@@ -222,8 +331,17 @@ if [[ -n "$SELECTED_PROFILE" ]]; then
     # shellcheck disable=SC1090
     source "$SELECTED_PROFILE"
     PROFILE_NAME="${PROFILE_NAME:-$(basename "$SELECTED_PROFILE")}"
+    [[ -z "$SDK_KERNEL_GIT_DIR" && -n "$SDK_DIR" ]] && SDK_KERNEL_GIT_DIR="${SDK_DIR}/kernel"
 fi
 ui_ok "已选中配置: ${C_BOLD}${PROFILE_NAME}${C_RESET} (${SDK_DIR:-无 SDK 独立模式})"
+
+# List and optionally switch SDK Kernel branch and ROOTFS repo branch
+if [[ -n "$SDK_KERNEL_GIT_DIR" ]]; then
+    select_or_switch_branch "SDK Kernel" "$SDK_KERNEL_GIT_DIR" 0
+fi
+if [[ -n "$ROOTFS_REPO" ]]; then
+    select_or_switch_branch "ROOTFS 数据仓" "$ROOTFS_REPO" 1
+fi
 
 # ------------------------------------------------------------------
 # Step 2: Select rootfs source
@@ -308,6 +426,7 @@ while :; do
                     if [[ -n "$r_in" && -d "$r_in" ]]; then
                         CUSTOM_REPO="$r_in"
                         ROOTFS_REPO="$r_in"
+                        select_or_switch_branch "ROOTFS 数据仓" "$ROOTFS_REPO" 1
                         break
                     fi
                     ui_warn "目录不存在: ${r_in}"
@@ -327,9 +446,9 @@ while :; do
 done
 
 # ------------------------------------------------------------------
-# Step 3: Select build, diff, and archive options
+# Step 3: Select build, KO, Git diff/author, sensitive policy, archive
 # ------------------------------------------------------------------
-ui_step 3 5 "选择本次构建、驱动同步与发布归档动作"
+ui_step 3 5 "选择本次构建、驱动同步、Git 提交与敏感项策略"
 
 DO_UBOOT=0
 DO_KERNEL=0
@@ -337,6 +456,11 @@ DO_SYNC_KO=0
 DO_EXTRACT=0
 DO_COMMIT=0
 DO_PUSH=0
+GIT_AUTHOR_NAME_SET=""
+GIT_AUTHOR_EMAIL_SET=""
+GIT_AUTHOR_DISPLAY="跳过提交"
+NM_POLICY_CHOICE="ask"
+TRASH_POLICY_CHOICE="ask"
 DO_FULL_IMG=0
 DO_BACKUP=0
 DO_ARCHIVE=0
@@ -344,11 +468,12 @@ DO_ARCHIVE_ROOTFS=0
 
 if [[ -n "$SDK_DIR" ]]; then
     if [[ -n "$SDK_BUILD_UBOOT_CMD" ]]; then
-        ask_yn "是否重新编译 U-Boot (${C_DIM}${SDK_BUILD_UBOOT_CMD}${C_RESET})？" "N" && DO_UBOOT=1
+        ask_yn "是否重新编译 U-Boot (${C_DIM}${SDK_BUILD_UBOOT_CMD}${C_RESET})？" "Y" && DO_UBOOT=1
     fi
     if [[ -n "$SDK_BUILD_KERNEL_CMD" ]]; then
-        ask_yn "是否重新编译 Kernel (${C_DIM}${SDK_BUILD_KERNEL_CMD}${C_RESET})？" "N" && DO_KERNEL=1
+        ask_yn "是否重新编译 Kernel (${C_DIM}${SDK_BUILD_KERNEL_CMD}${C_RESET})？" "Y" && DO_KERNEL=1
     fi
+
     rk_select_ko_rules "${ROOTFS_REPO:-}" "${SDK_KERNEL_GIT_DIR:-}"
     if [[ ${#RK_ACTIVE_KO_MAP[@]} -gt 0 ]]; then
         ui_info "按当前 Git 分支匹配到 ${C_BOLD}${#RK_ACTIVE_KO_MAP[@]}${C_RESET} 条 .ko 同步规则（来源: ${RK_KO_RULE_SOURCE}）："
@@ -356,11 +481,41 @@ if [[ -n "$SDK_DIR" ]]; then
             printf '    %s•%s %s\n' "$C_CYAN" "$C_RESET" "$km"
         done
         ask_yn "是否检查并同步上述内核 .ko 模块？" "Y" && DO_SYNC_KO=1
+    elif [[ "$RK_KO_RULE_SOURCE" == *"NONE"* ]]; then
+        ui_info "当前分支显式配置了 NONE（${RK_KO_RULE_SOURCE}）。"
+        if ! ask_yn "确认本次不需要同步任何 .ko 模块？" "Y"; then
+            ui_info "已退出，请先调整 ko_sync.conf 或 Profile 配置。"
+            exit 0
+        fi
     else
-        ui_info "当前分支无需同步 .ko（${RK_KO_RULE_SOURCE}），自动跳过。"
+        ui_card_begin "⚠ 未匹配到任何内核 .ko 同步规则"
+        ui_card_line "${C_YELLOW}来源状态: ${RK_KO_RULE_SOURCE}${C_RESET}"
+        ui_card_line "${C_DIM}若当前芯片/分支需要同步外置 WiFi 或其他 .ko，请先配置 ko_sync.conf / KO_SYNC_BRANCH_MAP / KO_SYNC_MAP。${C_RESET}"
+        printf '%s│%s  %s[1]%s 显式确认：当前平台/分支没有外置 .ko，强制跳过继续\n' "$C_CYAN" "$C_RESET" "$C_BYELLOW" "$C_RESET"
+        printf '%s│%s  %s[2]%s 停止并退出，先去补配 .ko 规则 (回车默认)\n' "$C_CYAN" "$C_RESET" "$C_BRED" "$C_RESET"
+        ui_card_end
+        while :; do
+            read -r -p "${C_BCYAN}?${C_RESET} 请显式选择 ${C_BOLD}[1/2]${C_RESET} (默认 2 停止): " noko_act
+            [[ -z "$noko_act" ]] && noko_act="2"
+            case "$noko_act" in
+                1)
+                    ui_warn "用户已显式确认：本次无外置 .ko，跳过同步。"
+                    DO_SYNC_KO=0
+                    break
+                    ;;
+                2)
+                    ui_info "已停止，请补配 .ko 规则后再运行。"
+                    exit 0
+                    ;;
+                *)
+                    ui_warn "无效选项，请输入 1 或 2。"
+                    ;;
+            esac
+        done
     fi
 fi
 
+# Default: diff extraction + Git commit (with multi-user author confirmation)
 if [[ "$SRC_MODE" != "git" ]]; then
     if [[ -z "$ROOTFS_REPO" ]]; then
         ui_card_begin "⚠ 未配置根文件系统 Git 数据仓 (ROOTFS_REPO)"
@@ -380,6 +535,7 @@ if [[ "$SRC_MODE" != "git" ]]; then
                         if [[ -n "$r_in" && -d "$r_in" ]]; then
                             CUSTOM_REPO="$r_in"
                             ROOTFS_REPO="$r_in"
+                            select_or_switch_branch "ROOTFS 数据仓" "$ROOTFS_REPO" 1
                             break
                         fi
                         ui_warn "目录不存在: ${r_in}"
@@ -418,17 +574,97 @@ if [[ "$SRC_MODE" != "git" ]]; then
             DO_EXTRACT=1
             local_gname="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config user.name 2>/dev/null || true")"
             local_gemail="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config user.email 2>/dev/null || true")"
-            if [[ -z "$local_gname" || -z "$local_gemail" ]]; then
-                ui_warn "预检发现数据仓尚未配置 git user.name / user.email，无法自动提交！"
-                ui_info "请先执行: git -C '${ROOTFS_REPO}' config user.name 'YourName' && git -C '${ROOTFS_REPO}' config user.email 'you@example.com'"
-                if ask_yn "是否显式改为【仅提取差异、跳过 git commit (--no-commit)】继续？" "N"; then
-                    DO_COMMIT=0
-                else
-                    exit 1
-                fi
+            local_gsrc="$(run_git_as_sdk_user "git -C '$ROOTFS_REPO' config --show-origin user.name 2>/dev/null | awk '{print \$1}' || true")"
+
+            ui_card_begin "Git 提交身份核对（防多人共用构建机串身份）"
+            ui_kv "数据仓目录:" "$ROOTFS_REPO"
+            ui_kv "目标分支:" "$local_rbranch"
+            if [[ -n "$local_gname" && -n "$local_gemail" ]]; then
+                ui_kv "当前提交人:" "${C_BGREEN}${local_gname} <${local_gemail}>${C_RESET}"
+                ui_kv "配置来源:" "${local_gsrc:-default}"
+                printf '%s│%s  %s[1]%s 确认使用以上身份提交 (回车默认)\n' "$C_CYAN" "$C_RESET" "$C_BGREEN" "$C_RESET"
+                printf '%s│%s  %s[2]%s 临时指定本次提交人姓名与邮箱（仅作用于本次 commit，不改机器配置）\n' "$C_CYAN" "$C_RESET" "$C_BCYAN" "$C_RESET"
+                printf '%s│%s  %s[3]%s 仅提取差异、跳过 git commit (--no-commit)\n' "$C_CYAN" "$C_RESET" "$C_BYELLOW" "$C_RESET"
+                printf '%s│%s  %s[4]%s 停止并退出\n' "$C_CYAN" "$C_RESET" "$C_BRED" "$C_RESET"
+                ui_card_end
+                while :; do
+                    read -r -p "${C_BCYAN}?${C_RESET} 请确认 Git 提交身份 ${C_BOLD}[1/2/3/4]${C_RESET} (默认 1): " id_act
+                    [[ -z "$id_act" ]] && id_act="1"
+                    case "$id_act" in
+                        1)
+                            DO_COMMIT=1
+                            GIT_AUTHOR_DISPLAY="${local_gname} <${local_gemail}>"
+                            break
+                            ;;
+                        2)
+                            read -r -p "${C_BCYAN}?${C_RESET} 请输入本次提交人姓名 (user.name): " tmp_name
+                            read -r -p "${C_BCYAN}?${C_RESET} 请输入本次提交人邮箱 (user.email): " tmp_email
+                            if [[ -z "$tmp_name" || -z "$tmp_email" ]]; then
+                                ui_warn "姓名与邮箱均不能为空，请重新选择。"
+                                continue
+                            fi
+                            DO_COMMIT=1
+                            GIT_AUTHOR_NAME_SET="$tmp_name"
+                            GIT_AUTHOR_EMAIL_SET="$tmp_email"
+                            GIT_AUTHOR_DISPLAY="${tmp_name} <${tmp_email}> (本次临时指定)"
+                            ui_ok "已设置本次临时提交身份: ${GIT_AUTHOR_DISPLAY}"
+                            break
+                            ;;
+                        3)
+                            DO_COMMIT=0
+                            GIT_AUTHOR_DISPLAY="跳过提交 (--no-commit)"
+                            ui_warn "已显式选择仅提取差异、跳过 git commit。"
+                            break
+                            ;;
+                        4)
+                            ui_info "已停止退出。"
+                            exit 0
+                            ;;
+                        *)
+                            ui_warn "无效选项，请输入 1、2、3 或 4。"
+                            ;;
+                    esac
+                done
             else
-                ui_ok "Git 提交身份预检通过: ${local_gname} <${local_gemail}>"
-                DO_COMMIT=1
+                ui_card_line "${C_YELLOW}当前数据仓与全局均未配置 user.name / user.email！${C_RESET}"
+                printf '%s│%s  %s[1]%s 临时指定本次提交人姓名与邮箱（仅作用于本次 commit，不改机器配置）\n' "$C_CYAN" "$C_RESET" "$C_BGREEN" "$C_RESET"
+                printf '%s│%s  %s[2]%s 仅提取差异、跳过 git commit (--no-commit)\n' "$C_CYAN" "$C_RESET" "$C_BYELLOW" "$C_RESET"
+                printf '%s│%s  %s[3]%s 停止并退出 (默认)\n' "$C_CYAN" "$C_RESET" "$C_BRED" "$C_RESET"
+                ui_card_end
+                while :; do
+                    read -r -p "${C_BCYAN}?${C_RESET} 请选择 ${C_BOLD}[1/2/3]${C_RESET} (默认 3 停止): " id_act
+                    [[ -z "$id_act" ]] && id_act="3"
+                    case "$id_act" in
+                        1)
+                            read -r -p "${C_BCYAN}?${C_RESET} 请输入本次提交人姓名 (user.name): " tmp_name
+                            read -r -p "${C_BCYAN}?${C_RESET} 请输入本次提交人邮箱 (user.email): " tmp_email
+                            if [[ -z "$tmp_name" || -z "$tmp_email" ]]; then
+                                ui_warn "姓名与邮箱均不能为空。"
+                                continue
+                            fi
+                            DO_COMMIT=1
+                            GIT_AUTHOR_NAME_SET="$tmp_name"
+                            GIT_AUTHOR_EMAIL_SET="$tmp_email"
+                            GIT_AUTHOR_DISPLAY="${tmp_name} <${tmp_email}> (本次临时指定)"
+                            ui_ok "已设置本次临时提交身份: ${GIT_AUTHOR_DISPLAY}"
+                            break
+                            ;;
+                        2)
+                            DO_COMMIT=0
+                            GIT_AUTHOR_DISPLAY="跳过提交 (--no-commit)"
+                            break
+                            ;;
+                        3)
+                            exit 0
+                            ;;
+                        *)
+                            ui_warn "无效选项，请输入 1、2 或 3。"
+                            ;;
+                    esac
+                done
+            fi
+
+            if [[ $DO_COMMIT -eq 1 ]]; then
                 if ask_yn "提交后是否自动 git push 到远端？" "N"; then
                     if run_git_as_sdk_user "GIT_TERMINAL_PROMPT=0 git -C '$ROOTFS_REPO' ls-remote --heads origin >/dev/null 2>&1"; then
                         ui_ok "Git 远端 origin 非交互连通正常。"
@@ -452,12 +688,14 @@ if [[ "$SRC_MODE" != "git" ]]; then
                         ui_warn "已显式选择：仅提取差异，跳过 git commit (--no-commit)。"
                         DO_EXTRACT=1
                         DO_COMMIT=0
+                        GIT_AUTHOR_DISPLAY="跳过提交 (--no-commit)"
                         break
                         ;;
                     2)
                         ui_warn "已显式选择：强制跳过差异提取与 Git 提交 (--no-extract)。"
                         DO_EXTRACT=0
                         DO_COMMIT=0
+                        GIT_AUTHOR_DISPLAY="跳过提取与提交 (--no-extract)"
                         break
                         ;;
                     3)
@@ -472,6 +710,38 @@ if [[ "$SRC_MODE" != "git" ]]; then
         fi
     fi
 fi
+
+# Upfront sensitive data policies (with "先不选" deferred option)
+ui_card_begin "敏感残留处理策略（可提前决定免值守，或选 3 延后探测再选）"
+printf '%s│%s  %sNetworkManager 网络配置 (/etc/NetworkManager/system-connections):%s\n' "$C_CYAN" "$C_RESET" "$C_BOLD" "$C_RESET"
+printf '%s│%s    %s[1]%s 保留配置   %s[2]%s 清空配置   %s[3]%s 先不选（稍后探测到具体文件再交互提示）[默认]\n' \
+    "$C_CYAN" "$C_RESET" "$C_BCYAN" "$C_RESET" "$C_BYELLOW" "$C_RESET" "$C_BGREEN" "$C_RESET"
+ui_card_end
+while :; do
+    read -r -p "${C_BCYAN}?${C_RESET} NetworkManager 配置策略 ${C_BOLD}[1/2/3]${C_RESET} (回车默认 3 先不选): " nm_act
+    [[ -z "$nm_act" ]] && nm_act="3"
+    case "$nm_act" in
+        1) NM_POLICY_CHOICE="keep"; break ;;
+        2) NM_POLICY_CHOICE="clean"; break ;;
+        3) NM_POLICY_CHOICE="ask"; break ;;
+        *) ui_warn "无效选项，请输入 1、2 或 3。" ;;
+    esac
+done
+
+ui_card_begin "用户垃圾桶处理策略 (/home/*/.local/share/Trash)"
+printf '%s│%s    %s[1]%s 保留文件   %s[2]%s 清空垃圾桶   %s[3]%s 先不选（稍后探测到具体文件再交互提示）[默认]\n' \
+    "$C_CYAN" "$C_RESET" "$C_BCYAN" "$C_RESET" "$C_BYELLOW" "$C_RESET" "$C_BGREEN" "$C_RESET"
+ui_card_end
+while :; do
+    read -r -p "${C_BCYAN}?${C_RESET} 用户垃圾桶策略 ${C_BOLD}[1/2/3]${C_RESET} (回车默认 3 先不选): " tr_act
+    [[ -z "$tr_act" ]] && tr_act="3"
+    case "$tr_act" in
+        1) TRASH_POLICY_CHOICE="keep"; break ;;
+        2) TRASH_POLICY_CHOICE="clean"; break ;;
+        3) TRASH_POLICY_CHOICE="ask"; break ;;
+        *) ui_warn "无效选项，请输入 1、2 或 3。" ;;
+    esac
+done
 
 if [[ -n "$SDK_DIR" ]]; then
     if ask_yn "是否执行 SDK firmware + updateimg 生成完整升级包？" "Y"; then
@@ -548,6 +818,10 @@ if [[ "$SRC_MODE" != "git" ]]; then
         CMD_ARGS+=(--auto-push)
     fi
 fi
+[[ -n "$GIT_AUTHOR_NAME_SET" ]] && CMD_ARGS+=(--git-author-name "$GIT_AUTHOR_NAME_SET")
+[[ -n "$GIT_AUTHOR_EMAIL_SET" ]] && CMD_ARGS+=(--git-author-email "$GIT_AUTHOR_EMAIL_SET")
+
+CMD_ARGS+=(--nm-policy "$NM_POLICY_CHOICE" --trash-policy "$TRASH_POLICY_CHOICE")
 
 if [[ -n "$SDK_DIR" && $DO_FULL_IMG -eq 0 ]]; then
     CMD_ARGS+=(--skip-firmware --skip-updateimg)
@@ -563,11 +837,16 @@ if [[ $DO_FULL_IMG -eq 1 ]]; then
 fi
 CMD_ARGS+=(--msg-file "$MSG_TMP")
 
+FINAL_KBR="$(rk_detect_git_branch "${SDK_KERNEL_GIT_DIR:-}")"
+FINAL_RBR="$(rk_detect_git_branch "${ROOTFS_REPO:-}")"
+
 ui_step 5 5 "执行前总览确认"
 ui_card_begin "本次构建执行清单"
 ui_kv "执行模式:" "$([[ $DRY_RUN -eq 1 ]] && echo "${C_BYELLOW}DRY-RUN 演练（零写入）${C_RESET}" || echo "${C_BGREEN}正式构建${C_RESET}")"
 ui_kv "SDK Profile:" "${C_BOLD}${PROFILE_NAME}${C_RESET} (${SDK_DIR:-无 SDK 独立模式})"
-ui_kv "Git 数据仓:" "${ROOTFS_REPO:-未配置}"
+[[ -n "$FINAL_KBR" ]] && ui_kv "Kernel 分支:" "${C_BOLD}${FINAL_KBR}${C_RESET}"
+ui_kv "Git 数据仓:" "${ROOTFS_REPO:-未配置}$([[ -n "$FINAL_RBR" ]] && echo " (分支: ${FINAL_RBR})")"
+ui_kv "Git 提交人:" "${GIT_AUTHOR_DISPLAY}"
 case "$SRC_MODE" in
     board) ui_kv "输入来源:" "直连开发板 ${C_BOLD}${BOARD_HOST}${C_RESET}" ;;
     img)   ui_kv "输入来源:" "本地镜像 ${BOARD_IMG}" ;;
@@ -575,6 +854,7 @@ case "$SRC_MODE" in
 esac
 ui_kv "编译与同步:" "uboot=${DO_UBOOT}, kernel=${DO_KERNEL}, sync-ko=${DO_SYNC_KO}"
 ui_kv "Git 差异:" "extract=${DO_EXTRACT}, commit=${DO_COMMIT}, push=${DO_PUSH}"
+ui_kv "敏感残留:" "NetworkManager=${NM_POLICY_CHOICE}, Trash=${TRASH_POLICY_CHOICE}"
 ui_kv "全量包归档:" "full_img=${DO_FULL_IMG}, backup=${DO_BACKUP}, archive_update=${DO_ARCHIVE}, archive_rootfs=${DO_ARCHIVE_ROOTFS}"
 ui_kv "版本说明:" ""
 while IFS= read -r mline; do
