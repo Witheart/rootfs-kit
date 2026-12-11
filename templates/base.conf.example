@@ -1,0 +1,11 @@
+# 根文件系统数据仓分支底座配置模板（复制到数据仓根目录并命名为 base.conf）
+
+# 底座压缩包或镜像路径（相对于数据仓根目录，或填写绝对路径）
+BASE_IMAGE="base/ubuntu-20.04-base.img.zst"
+
+# 可选：底座文件 SHA-256 校验值（留空则跳过校验；建议固化底座后填写）
+BASE_SHA256=""
+
+# 打包生成 ext4 镜像时的卷标与额外预留空间（MB）
+FS_LABEL="rootfs"
+EXTRA_SPACE_MB="256"

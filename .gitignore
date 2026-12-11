@@ -1,0 +1,13 @@
+profiles/*.local.conf
+*.local.md
+HANDOFF.local.md
+/out/
+/tmp/
+*.img
+*.ext4
+*.7z
+*.zst
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

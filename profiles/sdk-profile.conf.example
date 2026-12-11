@@ -1,0 +1,69 @@
+# SDK 联动配置模板（复制为 profiles/<name>.local.conf 使用；*.local.conf 已被 .gitignore 忽略，不提交到 Git）
+
+# === 1. 身份与展示 ===
+# 方案唯一标识（也会用于发布归档子目录名，建议不同 SDK 副本使用不同名称）
+PROFILE_NAME="example-rk-sdk"
+# 交互向导列表展示的中文说明（便于一眼区分不同客户/副本）
+PROFILE_DESC="示例 RK3588/RK3568 SDK 配置"
+# 芯片平台标识（如 rk3588 / rk3568）
+CHIP_FAMILY="rk3588"
+
+# === 2. SDK 与数据仓路径 ===
+# SDK 根目录；留空 "" 表示“无 SDK 独立模式”（仅构建 rootfs.ext4，跳过 uboot/kernel/firmware/updateimg）
+SDK_DIR=""
+# 执行 SDK 构建命令与 Git 提交的普通用户（避免在 sudo 下产生 root 属主构建产物，留空默认自动取 SUDO_USER）
+SDK_USER=""
+# 可选：默认关联的根文件系统数据仓路径（若多个 SDK 副本需要并发提差异，请各自使用独立目录或 git worktree）
+ROOTFS_REPO=""
+# 打包输出的目标 rootfs 镜像路径（SDK 模式下通常指向 ${SDK_DIR}/rockdev/rootfs.ext4 或 ${SDK_DIR}/ubuntu_rootfs/rootfs.img）
+SDK_ROOTFS_OUT=""
+# 可选：SDK 内核 Git 目录路径（用于 --dry-run 打印分支与 commit；默认回退 ${SDK_DIR}/kernel）
+SDK_KERNEL_GIT_DIR=""
+# 可选：SDK 完整升级包输出路径（用于 --dry-run 展示、备份与发布归档）
+SDK_UPDATE_IMG_PATH=""
+
+# === 3. 可选分支强校验（留空不校验；填了则不匹配时直接阻断，防拿错副本/串分支）===
+SDK_EXPECTED_KERNEL_BRANCH=""
+ROOTFS_EXPECTED_BRANCH=""
+
+# === 4. 可配置 SDK 构建命令（相对于 SDK_DIR 执行；某阶段留空 "" 即跳过该阶段）===
+# 可选预置命令（例如 RK3568 切换 BoardConfig 或初始化环境）
+SDK_PRE_BUILD_CMD=""
+SDK_BUILD_UBOOT_CMD="./build.sh uboot"
+SDK_BUILD_KERNEL_CMD="./build.sh kernel"
+SDK_BUILD_FIRMWARE_CMD="./build.sh firmware"
+SDK_BUILD_UPDATEIMG_CMD="./build.sh updateimg"
+# 可选后置命令（全量包生成后执行）
+SDK_POST_UPDATEIMG_CMD=""
+
+# === 5. 内核模块同步映射（支持 0..N 项，适配不同 SDK 路径与数量）===
+# 支持三种写法（目标路径还支持 {KVER} 占位符，自动替换为探测到的内核版本如 5.10.160+）：
+#   1) 单文件精确映射: "kernel/drivers/.../brcmutil.ko:/root/brcmutil.ko"
+#   2) 目录目标(以 / 结尾): "kernel/drivers/.../8852bs.ko:/vendor/lib/modules/"
+#   3) 通配符批量映射: "kernel/drivers/net/wireless/aic8800/*.ko:/lib/modules/{KVER}/extra/"
+KO_SYNC_MAP=(
+    # "kernel/drivers/net/wireless/broadcom/brcm80211/brcmutil/brcmutil.ko:/root/brcmutil.ko"
+    # "kernel/drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko:/root/brcmfmac.ko"
+)
+# 1=源 .ko 缺失或通配符无匹配时直接报错中断，0=告警跳过
+KO_SYNC_STRICT=0
+
+# === 6. 工作区、开发板默认值、LFS 兜底与发布归档 ===
+WORK_BASE="/tmp/rootfs_kit_work"
+RELEASE_OUT_DIR="/path/to/rootfs_releases"
+# 1=自动归档 update.img + SHA256SUMS + build.log + release_meta.env 到 ${RELEASE_OUT_DIR}/${PROFILE_NAME}/${TIMESTAMP}/
+ARCHIVE_UPDATE_IMG=1
+# 1=归档目录中同时独立保留一份 rootfs.ext4
+ARCHIVE_ROOTFS_IMG=0
+# 归档仅提示不自动删：当历史归档数 > ARCHIVE_WARN_COUNT 或磁盘剩余 < ARCHIVE_WARN_FREE_GB 时给出提醒
+ARCHIVE_WARN_COUNT=5
+ARCHIVE_WARN_FREE_GB=50
+# 自动 LFS 保护阈值（MB）：overlay 内 >= 此体积且未命中 LFS 规则的文件自动补录进 .gitattributes
+LFS_AUTO_THRESHOLD_MB=2
+
+# 可选：向导默认预填的开发板 SSH 地址（如 "root@192.168.x.x"），交互时回车即用
+DEFAULT_BOARD=""
+# 板端 SSH 参数、绑定挂载目录前缀（实际自动追加 .<pid>）、打包前目录清理策略 ("hw_export_rootfs" 或 "none")
+BOARD_SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new"
+BOARD_DEFAULT_ROOT="/tmp/rootfs_kit_board_root"
+BOARD_SANITIZE_MODE="hw_export_rootfs"

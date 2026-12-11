@@ -1,0 +1,35 @@
+# 差异提取与比对忽略清单（路径以 / 开头，相对于 rootfs 根目录）
+# 支持 * 通配符，以及 ! 开头的反选规则（最后命中的规则生效）
+# /dir/* 表示忽略 /dir 内部所有内容，但保留 /dir 空目录本身
+
+# 虚拟文件系统与运行时目录
+/proc/*
+/sys/*
+/dev/*
+/run/*
+/tmp/*
+/var/tmp/*
+/mnt/*
+/media/*
+
+# 日志、APT/Snap 缓存与运行时状态
+/var/log/*
+/var/cache/apt/archives/*
+/var/lib/apt/lists/*
+/var/lib/snapd/cache/*
+/var/lib/systemd/random-seed
+/var/lib/dhcp/*
+
+# hw_export_rootfs 已清理的首次启动标记与远程软件识别码
+/etc/firstboot_done
+/etc/.rootfs_resized
+/etc/todesk/reg.conf
+
+# 用户调试噪音与缓存
+/root/.bash_history
+/home/*/.bash_history
+/root/.cache/*
+/home/*/.cache/*
+/home/*/.local/share/Trash/*
+
+# 注意：/etc/buildinfo 故意保留不忽略，方便通过 git diff 追踪每次 hw_export_rootfs 写入的版本记录
