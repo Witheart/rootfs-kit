@@ -26,26 +26,29 @@ def _default_sdk_user() -> str:
 
 
 def write_git_askpass_script(secret_dir: Path, sdk_user: str, git_user: str, git_password: str) -> Path:
-    """Create a one-shot GIT_ASKPASS script with a call-count cap (prevents git-lfs 2.x infinite 401 loop)."""
+    """Create a GIT_ASKPASS script with burst-rate 401 loop protection.
+
+    A legitimate multi-object git-lfs push calls GIT_ASKPASS once per object (spread over time),
+    whereas git-lfs 2.x on HTTP 401 spins >25 calls within 2 seconds.
+    """
     os.chmod(str(secret_dir), 0o711)
-    cnt_path = secret_dir / "askpass.cnt"
-    cnt_path.write_text("0\n", encoding="utf-8")
-    os.chmod(str(cnt_path), 0o600)
-    chown_to_user(cnt_path, sdk_user)
+    log_path = secret_dir / "askpass.ts"
+    log_path.write_text("", encoding="utf-8")
+    os.chmod(str(log_path), 0o600)
+    chown_to_user(log_path, sdk_user)
 
     askpass_path = secret_dir / "git_askpass.sh"
     u_q = shlex.quote(git_user)
     p_q = shlex.quote(git_password)
-    c_q = shlex.quote(str(cnt_path))
+    l_q = shlex.quote(str(log_path))
     script = (
         "#!/bin/bash\n"
-        f"CNT_FILE={c_q}\n"
-        "n=$(cat \"$CNT_FILE\" 2>/dev/null || echo 0)\n"
-        "[[ \"$n\" =~ ^[0-9]+$ ]] || n=0\n"
-        "n=$((n + 1))\n"
-        "printf '%s\\n' \"$n\" > \"$CNT_FILE\" 2>/dev/null || true\n"
-        "if [[ \"$n\" -gt 8 ]]; then\n"
-        "  echo '错误: Git HTTP 认证多次被远端拒绝（密码错误或无权限），已中止重试。' >&2\n"
+        f"TS_FILE={l_q}\n"
+        "now=$(date +%s)\n"
+        "printf '%s\\n' \"$now\" >> \"$TS_FILE\" 2>/dev/null || true\n"
+        "recent=$(awk -v cut=$((now - 2)) '$1 >= cut {c++} END {print c+0}' \"$TS_FILE\" 2>/dev/null || echo 0)\n"
+        "if [[ \"$recent\" -gt 25 ]]; then\n"
+        "  echo '错误: Git HTTP 认证在短时间内连续被远端拒绝（密码错误或无权限），已中止重试。' >&2\n"
         "  exit 1\n"
         "fi\n"
         "case \"$1\" in\n"
