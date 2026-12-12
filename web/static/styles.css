@@ -618,6 +618,19 @@ tr:hover td { background: rgba(255,255,255,0.02); }
   display: flex; flex-direction: column; gap: 4px;
 }
 .kc-preset-card:hover { border-color: var(--primary); background: rgba(59,130,246,0.1); }
+.kc-preset-card.detected {
+  border-color: var(--success);
+  background: rgba(16,185,129,0.12);
+  box-shadow: 0 0 0 1px rgba(16,185,129,0.28);
+}
+.ko-detect-strip {
+  margin-top: 8px; padding: 8px 10px; border-radius: 7px;
+  border: 1px solid rgba(16,185,129,0.35); background: rgba(16,185,129,0.08);
+  display: flex; flex-direction: column; gap: 5px; font-size: 12.5px;
+}
+.ko-detect-strip.conflict {
+  border-color: rgba(239,68,68,0.5); background: rgba(239,68,68,0.1);
+}
 .kc-preset-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .kc-scanned-list {
   max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;

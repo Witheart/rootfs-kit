@@ -1019,6 +1019,7 @@ class Inspector:
         repo_git = inspect_git_repo(prof.get("ROOTFS_REPO", ""), sdk_user)
         base_info = self.inspect_base_conf(prof.get("ROOTFS_REPO", ""))
         ko_preview = self.preview_ko_rules(profile_id, user=user)
+        ko_detected = self.detect_active_wifi_ko(prof, base_info=base_info)
         sdk_lock = probe_resource_lock("sdk", prof.get("SDK_DIR", ""))
         repo_lock = probe_resource_lock("repo", prof.get("ROOTFS_REPO", ""))
         viewer = user.get("username") if user else None
@@ -1029,6 +1030,7 @@ class Inspector:
             "repo_git": repo_git,
             "base_info": base_info,
             "ko_preview": ko_preview,
+            "ko_detected": ko_detected,
             "repo_references": repo_refs,
             "locks": {
                 "sdk": sdk_lock,
@@ -1601,66 +1603,316 @@ class Inspector:
             except Exception:
                 pass
 
+    KO_PRESET_DEFS: List[Dict[str, Any]] = [
+        {
+            "id": "wifi_brcmf",
+            "name": "WiFi · Broadcom brcmfmac 驱动",
+            "desc": "适用于 brcmutil.ko + brcmfmac.ko 方案（RK3588 / RK3568 通用，放 /root/）",
+            "mode": "rules",
+            "rules": [
+                {"src": "kernel/drivers/net/wireless/broadcom/brcm80211/brcmutil/brcmutil.ko", "dst": "/root/brcmutil.ko"},
+                {"src": "kernel/drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko", "dst": "/root/brcmfmac.ko"},
+            ],
+        },
+        {
+            "id": "wifi_dhd",
+            "name": "WiFi · DHD 驱动 (dhd-cyw43430)",
+            "desc": "适用于 rockchip_wlan/dhd-cyw43430.ko 方案（RK3568 / RK3588 通用，放 /root/）",
+            "mode": "rules",
+            "rules": [
+                {"src": "kernel/drivers/net/wireless/rockchip_wlan/dhd-cyw43430/dhd-cyw43430.ko", "dst": "/root/dhd-cyw43430.ko"},
+            ],
+        },
+        {
+            "id": "wifi_cyw43438",
+            "name": "WiFi · Infineon CYW43438 驱动",
+            "desc": "适用于 rockchip_wlan/infineon/cyw43438.ko 方案（放 /root/）",
+            "mode": "rules",
+            "rules": [
+                {"src": "kernel/drivers/net/wireless/rockchip_wlan/infineon/cyw43438/cyw43438.ko", "dst": "/root/cyw43438.ko"},
+            ],
+        },
+        {
+            "id": "wifi_aic8800",
+            "name": "WiFi6 · AIC8800 驱动 (3 模块)",
+            "desc": "适用于 aic8800_bsp / aic8800_btlpm / aic8800_fdrv（放 /root/）",
+            "mode": "rules",
+            "rules": [
+                {"src": "kernel/drivers/net/wireless/aic8800/aic8800_bsp/aic8800_bsp.ko", "dst": "/root/aic8800_bsp.ko"},
+                {"src": "kernel/drivers/net/wireless/aic8800/aic8800_btlpm/aic8800_btlpm.ko", "dst": "/root/aic8800_btlpm.ko"},
+                {"src": "kernel/drivers/net/wireless/aic8800/aic8800_fdrv/aic8800_fdrv.ko", "dst": "/root/aic8800_fdrv.ko"},
+            ],
+        },
+        {
+            "id": "none",
+            "name": "无独立 .ko（WiFi 内核 built-in / 显式跳过）",
+            "desc": "写入 NONE，明确告知工具本分支不需要同步任何独立 .ko 模块",
+            "mode": "none",
+            "rules": [],
+        },
+    ]
+
+    @classmethod
+    def _preset_by_id(cls, preset_id: str) -> Optional[Dict[str, Any]]:
+        for p in cls.KO_PRESET_DEFS:
+            if p["id"] == preset_id:
+                return p
+        return None
+
+    def detect_active_wifi_ko(
+        self,
+        prof: Dict[str, Any],
+        base_info: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Auto-detect which WiFi .ko driver is active on the current Kernel & ROOTFS branches.
+
+        Combines 3 fast read-only signals (~5-15ms total):
+          1. SDK Kernel defconfig (reflects current checked-out Kernel branch even BEFORE compiling)
+          2. SDK Kernel modules.order (reflects last compiled .ko modules; detects stale kernel build)
+          3. ROOTFS /etc/rc.local (from overlay/, base.conf .img, or rockdev/rootfs.ext4 via debugfs)
+        """
+        sdk_dir = prof.get("SDK_DIR", "")
+        kgit = prof.get("SDK_KERNEL_GIT_DIR", "") or (os.path.join(sdk_dir, "kernel") if sdk_dir else "")
+        repo_dir = prof.get("ROOTFS_REPO", "")
+        if base_info is None and repo_dir:
+            base_info = self.inspect_base_conf(repo_dir)
+
+        evidence: Dict[str, Any] = {
+            "defconfig": {"detected": "", "file": "", "signals": []},
+            "modules_order": {"detected": "", "modules": []},
+            "rc_local": {"detected": "", "source": "", "insmods": []},
+        }
+
+        # --- Signal 1: Kernel defconfig (current branch source config) ---
+        if kgit and os.path.isdir(kgit):
+            defconfig_name = "rockchip_linux_defconfig"
+            bc_mk = os.path.join(sdk_dir, "device", "rockchip", ".BoardConfig.mk") if sdk_dir else ""
+            if bc_mk and os.path.isfile(bc_mk):
+                try:
+                    for ln in Path(bc_mk).read_text(encoding="utf-8", errors="ignore").splitlines():
+                        m = re.match(r"^\s*(?:export\s+)?RK_KERNEL_DEFCONFIG\s*=\s*([^\s#]+)", ln)
+                        if m and m.group(1).strip():
+                            defconfig_name = m.group(1).strip().strip('"').strip("'")
+                except OSError:
+                    pass
+            defconfig_path = ""
+            for arch in ("arm64", "arm"):
+                cand = os.path.join(kgit, "arch", arch, "configs", defconfig_name)
+                if os.path.isfile(cand):
+                    defconfig_path = cand
+                    break
+            if defconfig_path:
+                evidence["defconfig"]["file"] = os.path.relpath(defconfig_path, sdk_dir) if sdk_dir else defconfig_name
+                cfg_map: Dict[str, str] = {}
+                try:
+                    for raw in Path(defconfig_path).read_text(encoding="utf-8", errors="ignore").splitlines():
+                        ln = raw.strip()
+                        if not ln or ln.startswith("#") or "=" not in ln:
+                            continue
+                        k, v = ln.split("=", 1)
+                        cfg_map[k.strip()] = v.strip()
+                except OSError:
+                    pass
+
+                sigs = []
+                det_dc = ""
+                if cfg_map.get("CONFIG_BRCMFMAC") == "m" or cfg_map.get("CONFIG_BRCMUTIL") == "m":
+                    det_dc = "wifi_brcmf"
+                    for k in ("CONFIG_BRCMUTIL", "CONFIG_BRCMFMAC"):
+                        if cfg_map.get(k) == "m":
+                            sigs.append(f"{k}=m")
+                elif cfg_map.get("CONFIG_DHD_CYW43430") == "m" or cfg_map.get("CONFIG_CYW_BCMDHD") == "m":
+                    det_dc = "wifi_dhd"
+                    for k in ("CONFIG_DHD_CYW43430", "CONFIG_CYW_BCMDHD"):
+                        if cfg_map.get(k) == "m":
+                            sigs.append(f"{k}=m")
+                elif cfg_map.get("CONFIG_AIC8800_WLAN_SUPPORT") == "m":
+                    det_dc = "wifi_aic8800"
+                    sigs.append("CONFIG_AIC8800_WLAN_SUPPORT=m")
+                elif cfg_map.get("CONFIG_INFINEON_DHD") == "m" or cfg_map.get("CONFIG_INFINEON_CYW43438") == "m":
+                    det_dc = "wifi_cyw43438"
+                    for k in ("CONFIG_INFINEON_DHD", "CONFIG_INFINEON_CYW43438"):
+                        if cfg_map.get(k) == "m":
+                            sigs.append(f"{k}=m")
+                elif cfg_map.get("CONFIG_WIFI_LOAD_DRIVER_WHEN_KERNEL_BOOTUP") == "y" or (
+                    cfg_map.get("CONFIG_WL_ROCKCHIP") == "y" and cfg_map.get("CONFIG_WIFI_BUILD_MODULE") != "y"
+                ):
+                    det_dc = "none"
+                    if cfg_map.get("CONFIG_WIFI_LOAD_DRIVER_WHEN_KERNEL_BOOTUP") == "y":
+                        sigs.append("CONFIG_WIFI_LOAD_DRIVER_WHEN_KERNEL_BOOTUP=y (内置)")
+                    else:
+                        sigs.append("未开启 WIFI_BUILD_MODULE (内置)")
+
+                evidence["defconfig"]["detected"] = det_dc
+                evidence["defconfig"]["signals"] = sigs
+
+            # --- Signal 2: Kernel modules.order (last compiled .ko modules) ---
+            mo_path = os.path.join(kgit, "modules.order")
+            if os.path.isfile(mo_path):
+                wlan_mods: List[str] = []
+                try:
+                    for raw in Path(mo_path).read_text(encoding="utf-8", errors="ignore").splitlines():
+                        ln = raw.strip()
+                        if not ln or not ln.endswith(".ko"):
+                            continue
+                        if "drivers/net/wireless/" in ln and "/dvb" not in ln:
+                            wlan_mods.append(ln)
+                except OSError:
+                    pass
+                evidence["modules_order"]["modules"] = wlan_mods
+                joined = " ".join(wlan_mods).lower()
+                if "brcmfmac.ko" in joined or "brcmutil.ko" in joined:
+                    evidence["modules_order"]["detected"] = "wifi_brcmf"
+                elif "dhd-cyw43430.ko" in joined:
+                    evidence["modules_order"]["detected"] = "wifi_dhd"
+                elif "aic8800" in joined:
+                    evidence["modules_order"]["detected"] = "wifi_aic8800"
+                elif "cyw43438.ko" in joined:
+                    evidence["modules_order"]["detected"] = "wifi_cyw43438"
+                elif os.path.getsize(mo_path) >= 0:
+                    evidence["modules_order"]["detected"] = "none"
+
+        # --- Signal 3: ROOTFS /etc/rc.local (actual board insmod lines) ---
+        rc_text = ""
+        rc_source = ""
+        if repo_dir and os.path.isfile(os.path.join(repo_dir, "overlay", "etc", "rc.local")):
+            try:
+                rc_text = Path(repo_dir, "overlay", "etc", "rc.local").read_text(encoding="utf-8", errors="ignore")
+                rc_source = "数据仓 overlay/etc/rc.local"
+            except OSError:
+                pass
+
+        if not rc_text:
+            img_candidates: List[Tuple[str, str]] = []
+            if base_info and base_info.get("file_exists") and not base_info.get("is_lfs_pointer"):
+                rp = base_info.get("resolved_path", "")
+                if rp.lower().endswith((".img", ".ext4")):
+                    img_candidates.append((rp, f"底座镜像 ({base_info.get('base_image', '')})"))
+            sdk_out = prof.get("SDK_ROOTFS_OUT", "") or (os.path.join(sdk_dir, "rockdev", "rootfs.ext4") if sdk_dir else "")
+            if sdk_out and os.path.isfile(sdk_out) and sdk_out.lower().endswith((".img", ".ext4")):
+                img_candidates.append((sdk_out, "SDK rockdev/rootfs.ext4"))
+
+            debugfs_bin = shutil.which("debugfs") or ("/sbin/debugfs" if os.path.isfile("/sbin/debugfs") else "")
+            if debugfs_bin:
+                for img_p, src_lbl in img_candidates:
+                    try:
+                        p = subprocess.run(
+                            [debugfs_bin, "-R", "cat /etc/rc.local", img_p],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                            timeout=5,
+                        )
+                        if p.returncode == 0 and p.stdout.strip():
+                            rc_text = p.stdout
+                            rc_source = f"{src_lbl} /etc/rc.local"
+                            break
+                    except Exception:
+                        continue
+
+        rc_dst_by_name: Dict[str, str] = {}
+        if rc_text:
+            evidence["rc_local"]["source"] = rc_source
+            insmods: List[str] = []
+            for raw in rc_text.splitlines():
+                code = raw.split("#", 1)[0].strip()
+                if not code:
+                    continue
+                for m in re.finditer(r"\binsmod\s+([^\s;|&]+\.ko)\b", code):
+                    ko_dst = m.group(1).strip().strip('"').strip("'")
+                    if ko_dst not in insmods:
+                        insmods.append(ko_dst)
+                    rc_dst_by_name[os.path.basename(ko_dst).lower()] = ko_dst
+            evidence["rc_local"]["insmods"] = insmods
+            joined_rc = " ".join(insmods).lower()
+            if "brcmfmac.ko" in joined_rc or "brcmutil.ko" in joined_rc:
+                evidence["rc_local"]["detected"] = "wifi_brcmf"
+            elif "dhd-cyw43430.ko" in joined_rc or "bcmdhd.ko" in joined_rc:
+                evidence["rc_local"]["detected"] = "wifi_dhd"
+            elif "aic8800" in joined_rc:
+                evidence["rc_local"]["detected"] = "wifi_aic8800"
+            elif "cyw43438.ko" in joined_rc:
+                evidence["rc_local"]["detected"] = "wifi_cyw43438"
+            else:
+                evidence["rc_local"]["detected"] = "none"
+
+        # --- Synthesize final recommendation & warnings ---
+        dc_id = evidence["defconfig"]["detected"]
+        mo_id = evidence["modules_order"]["detected"]
+        rc_id = evidence["rc_local"]["detected"]
+
+        kernel_id = dc_id or mo_id
+        rec_id = kernel_id or rc_id
+
+        stale_build_warning = ""
+        if dc_id and mo_id and dc_id != mo_id:
+            dc_p = self._preset_by_id(dc_id)
+            mo_p = self._preset_by_id(mo_id)
+            stale_build_warning = (
+                f"当前 Kernel 分支 defconfig 配置为「{dc_p['name'] if dc_p else dc_id}」，"
+                f"但上次编译产物 modules.order 仍为「{mo_p['name'] if mo_p else mo_id}」，构建时请务必勾选重编 Kernel！"
+            )
+
+        mismatch_warning = ""
+        if kernel_id and rc_id and kernel_id != rc_id:
+            kp = self._preset_by_id(kernel_id)
+            rp_obj = self._preset_by_id(rc_id)
+            mismatch_warning = (
+                f"Kernel 分支配置 ({kp['name'] if kp else kernel_id}) 与 {rc_source} 加载的驱动 "
+                f"({rp_obj['name'] if rp_obj else rc_id}) 不一致！请核对 Kernel 与 ROOTFS 分支是否配套。"
+            )
+
+        agree_sources: List[str] = []
+        if dc_id and dc_id == rec_id:
+            agree_sources.append("Kernel defconfig")
+        if mo_id and mo_id == rec_id:
+            agree_sources.append("modules.order")
+        if rc_id and rc_id == rec_id:
+            agree_sources.append("rc.local")
+
+        if not rec_id:
+            confidence = "unknown"
+        elif mismatch_warning:
+            confidence = "conflict"
+        elif len(agree_sources) >= 2:
+            confidence = "high"
+        else:
+            confidence = "medium"
+
+        rec_preset = self._preset_by_id(rec_id) if rec_id else None
+        rec_rules: List[Dict[str, str]] = []
+        if rec_preset and rec_preset["mode"] == "rules":
+            for r in rec_preset["rules"]:
+                bname = os.path.basename(r["src"]).lower()
+                dst = rc_dst_by_name.get(bname, r["dst"])
+                rec_rules.append({"src": r["src"], "dst": dst})
+
+        return {
+            "recommended_preset_id": rec_id,
+            "recommended_name": rec_preset["name"] if rec_preset else "未识别",
+            "recommended_mode": rec_preset["mode"] if rec_preset else "",
+            "recommended_rules": rec_rules,
+            "confidence": confidence,
+            "agree_sources": agree_sources,
+            "stale_build_warning": stale_build_warning,
+            "mismatch_warning": mismatch_warning,
+            "evidence": evidence,
+        }
+
     def scan_sdk_ko_and_presets(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Return WiFi/common .ko presets with live SDK availability + scanned compiled .ko files + current ko_sync.conf."""
+        """Return WiFi/common .ko presets with live SDK availability + auto-detection + scanned .ko files + current ko_sync.conf."""
         prof = self.get_profile(profile_id, user=user)
         sdk_dir = prof.get("SDK_DIR", "")
         kgit = prof.get("SDK_KERNEL_GIT_DIR", "") or (os.path.join(sdk_dir, "kernel") if sdk_dir else "")
         repo_dir = prof.get("ROOTFS_REPO", "")
         sdk_user = prof["SDK_USER"]
 
-        preset_defs = [
-            {
-                "id": "wifi_brcmf",
-                "name": "WiFi · Broadcom brcmfmac 驱动",
-                "desc": "适用于 brcmutil.ko + brcmfmac.ko 方案（RK3588 / RK3568 通用，放 /root/）",
-                "mode": "rules",
-                "rules": [
-                    {"src": "kernel/drivers/net/wireless/broadcom/brcm80211/brcmutil/brcmutil.ko", "dst": "/root/brcmutil.ko"},
-                    {"src": "kernel/drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko", "dst": "/root/brcmfmac.ko"},
-                ],
-            },
-            {
-                "id": "wifi_dhd",
-                "name": "WiFi · DHD 驱动 (dhd-cyw43430)",
-                "desc": "适用于 rockchip_wlan/dhd-cyw43430.ko 方案（RK3568 / RK3588 通用，放 /root/）",
-                "mode": "rules",
-                "rules": [
-                    {"src": "kernel/drivers/net/wireless/rockchip_wlan/dhd-cyw43430/dhd-cyw43430.ko", "dst": "/root/dhd-cyw43430.ko"},
-                ],
-            },
-            {
-                "id": "wifi_cyw43438",
-                "name": "WiFi · Infineon CYW43438 驱动",
-                "desc": "适用于 rockchip_wlan/infineon/cyw43438.ko 方案（放 /root/）",
-                "mode": "rules",
-                "rules": [
-                    {"src": "kernel/drivers/net/wireless/rockchip_wlan/infineon/cyw43438/cyw43438.ko", "dst": "/root/cyw43438.ko"},
-                ],
-            },
-            {
-                "id": "wifi_aic8800",
-                "name": "WiFi6 · AIC8800 驱动 (3 模块)",
-                "desc": "适用于 aic8800_bsp / aic8800_btlpm / aic8800_fdrv（放 /root/）",
-                "mode": "rules",
-                "rules": [
-                    {"src": "kernel/drivers/net/wireless/aic8800/aic8800_bsp/aic8800_bsp.ko", "dst": "/root/aic8800_bsp.ko"},
-                    {"src": "kernel/drivers/net/wireless/aic8800/aic8800_btlpm/aic8800_btlpm.ko", "dst": "/root/aic8800_btlpm.ko"},
-                    {"src": "kernel/drivers/net/wireless/aic8800/aic8800_fdrv/aic8800_fdrv.ko", "dst": "/root/aic8800_fdrv.ko"},
-                ],
-            },
-            {
-                "id": "none",
-                "name": "无独立 .ko（WiFi 内核 built-in / 显式跳过）",
-                "desc": "写入 NONE，明确告知工具本分支不需要同步任何独立 .ko 模块",
-                "mode": "none",
-                "rules": [],
-            },
-        ]
-
+        detected = self.detect_active_wifi_ko(prof)
         presets = []
-        for pdef in preset_defs:
+        for pdef in self.KO_PRESET_DEFS:
             item = dict(pdef)
+            item["rules"] = [dict(r) for r in pdef["rules"]]
+            item["detected_match"] = (pdef["id"] == detected.get("recommended_preset_id"))
             if pdef["mode"] == "none":
                 item["available_count"] = 0
                 item["total_count"] = 0
@@ -1740,6 +1992,7 @@ class Inspector:
             "ko_conf_raw": ko_conf_raw,
             "presets": presets,
             "scanned_kos": scanned_kos,
+            "detected": detected,
         }
 
     def save_ko_sync_conf(

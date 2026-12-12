@@ -916,6 +916,30 @@
           ${canOpRepo ? `<button type="button" class="btn btn-primary btn-xs" onclick="window._openKoConfigModal()">可视化配置 .ko</button>` : ''}
         </div>
       </div>`;
+    const det = state.currentProfileDetail ? state.currentProfileDetail.ko_detected : null;
+    if (det && det.recommended_preset_id) {
+      const confMap = {
+        high: { cls: 'badge-success', txt: `${(det.agree_sources || []).length} 源一致` },
+        medium: { cls: 'badge-info', txt: '单源识别' },
+        conflict: { cls: 'badge-danger', txt: 'Kernel/ROOTFS 冲突' },
+      };
+      const cm = confMap[det.confidence] || { cls: 'badge-neutral', txt: '识别结果' };
+      const srcs = (det.agree_sources || []).join(' + ');
+      html += `
+        <div class="ko-detect-strip ${det.confidence === 'conflict' ? 'conflict' : ''}">
+          <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+            <div>
+              <strong>★ 自动识别生效 WiFi .ko：</strong>
+              <span>${escHtml(det.recommended_name)}</span>
+              <span class="badge ${cm.cls}" style="margin-left:6px">${escHtml(cm.txt)}</span>
+              ${srcs ? `<span class="small muted" style="margin-left:6px">(${escHtml(srcs)})</span>` : ''}
+            </div>
+            ${canOpRepo ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window._applyDetectedKo()">按识别结果一键生成并提交 ko_sync.conf</button>` : ''}
+          </div>
+          ${det.stale_build_warning ? `<div class="small" style="color:#fbbf24">⚠ ${escHtml(det.stale_build_warning)}</div>` : ''}
+          ${det.mismatch_warning ? `<div class="small" style="color:#f87171">⚠ ${escHtml(det.mismatch_warning)}</div>` : ''}
+        </div>`;
+    }
     if (entries.length) {
       html += '<div class="mt-8">' + entries.map((e) => `
         <div class="ko-entry">
@@ -1489,6 +1513,30 @@
         kcState.rules = (res.ko_conf_rules || []).map((r) => ({ src: r.src, dst: r.dst }));
       }
 
+      const det = res.detected || null;
+      const detBox = $('kc-detected-banner');
+      if (det && det.recommended_preset_id) {
+        const ev = det.evidence || {};
+        const dc = ev.defconfig || {};
+        const mo = ev.modules_order || {};
+        const rc = ev.rc_local || {};
+        const parts = [];
+        if (dc.file) parts.push(`<div>• <strong>Kernel defconfig</strong> (<code>${escHtml(dc.file)}</code>): ${escHtml((dc.signals || []).join(', ') || '未检测到独立 WiFi =m')}</div>`);
+        if (mo.detected) parts.push(`<div>• <strong>Kernel modules.order</strong>: ${escHtml((mo.modules || []).join(', ') || '无无线 .ko')}</div>`);
+        if (rc.source) parts.push(`<div>• <strong>${escHtml(rc.source)}</strong>: ${escHtml((rc.insmods || []).join(', ') || '无 WiFi insmod')}</div>`);
+        detBox.innerHTML = `
+          <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+            <div><strong>★ 当前分支自动识别：${escHtml(det.recommended_name)}</strong> <span class="badge ${det.confidence === 'conflict' ? 'badge-danger' : 'badge-success'}">${escHtml((det.agree_sources || []).join(' + ') || det.confidence)}</span></div>
+          </div>
+          <div class="small muted mt-4">${parts.join('')}</div>
+          ${det.stale_build_warning ? `<div class="small mt-4" style="color:#fbbf24">⚠ ${escHtml(det.stale_build_warning)}</div>` : ''}
+          ${det.mismatch_warning ? `<div class="small mt-4" style="color:#f87171">⚠ ${escHtml(det.mismatch_warning)}</div>` : ''}
+        `;
+        detBox.classList.remove('hidden');
+      } else {
+        detBox.classList.add('hidden');
+      }
+
       $('kc-presets').innerHTML = kcState.presets.map((pr) => {
         let badgeHtml = '<span class="badge badge-neutral">跳过模式</span>';
         if (pr.mode !== 'none') {
@@ -1500,11 +1548,12 @@
             badgeHtml = `<span class="badge badge-neutral">待编译 0/${pr.total_count}</span>`;
           }
         }
+        const matchTag = pr.detected_match ? '<span class="badge badge-success">★ 识别命中</span>' : '';
         return `
-          <button type="button" class="kc-preset-card" data-pid="${escHtml(pr.id)}">
+          <button type="button" class="kc-preset-card ${pr.detected_match ? 'detected' : ''}" data-pid="${escHtml(pr.id)}">
             <div class="kc-preset-top">
               <strong class="small">${escHtml(pr.name)}</strong>
-              ${badgeHtml}
+              <div class="inline-action" style="gap:4px">${matchTag}${badgeHtml}</div>
             </div>
             <div class="small muted">${escHtml(pr.desc)}</div>
           </button>`;
@@ -1532,6 +1581,32 @@
   }
 
   window._openKoConfigModal = openKoConfigModal;
+  window._applyDetectedKo = async () => {
+    const pid = $('wiz-profile').value;
+    const det = state.currentProfileDetail && state.currentProfileDetail.ko_detected;
+    if (!pid || !det || !det.recommended_preset_id) return;
+    const rulesDesc = det.recommended_mode === 'none'
+      ? 'NONE（无独立 .ko，跳过同步）'
+      : (det.recommended_rules || []).map((r) => `  • ${r.src} → ${r.dst}`).join('\n');
+    if (!confirm(`确定按自动识别结果写入并独立提交当前分支 ko_sync.conf 吗？\n\n识别驱动：${det.recommended_name}\n规则：\n${rulesDesc}`)) return;
+    try {
+      const res = await api(`/api/profiles/${encodeURIComponent(pid)}/ko-sync-conf`, {
+        method: 'POST',
+        body: {
+          mode: det.recommended_mode,
+          rules: det.recommended_rules || [],
+          auto_commit: true,
+          commit_msg: det.recommended_mode === 'none'
+            ? 'chore(ko): 自动识别并配置当前分支无独立 .ko (NONE)'
+            : `chore(ko): 自动识别并配置 ${det.recommended_name}`,
+        },
+      });
+      showToast(res.committed ? `已写入并提交 ko_sync.conf (${res.commit_sha})` : '已写入 ko_sync.conf（内容无新变更）');
+      await loadWizardProfileDetail(pid);
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  };
   $('btn-ko-warn-config').addEventListener('click', openKoConfigModal);
   $('kc-close').addEventListener('click', () => $('ko-config-modal').classList.add('hidden'));
   $('kc-cancel').addEventListener('click', () => $('ko-config-modal').classList.add('hidden'));
