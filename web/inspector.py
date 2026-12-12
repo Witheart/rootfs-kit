@@ -3025,7 +3025,7 @@ done
         path, kind, owner_user = self._resolve_config_target(key, user=user, allow_create=allow_create)
         is_admin = (user is None) or (user.get("role") == "admin")
         if raw_text_edit and kind == "profile" and not is_admin:
-            raise PermissionError("普通成员请使用“GUI 表单编辑”修改 Profile，原始 Bash 源码文本编辑仅限管理员")
+            raise PermissionError("普通成员请使用“编辑”窗口修改 Profile，原始 Bash 源码文本编辑仅限管理员")
 
         # Normalize to pure Unix LF
         norm_content = (content or "").replace("\r\n", "\n").replace("\r", "\n")

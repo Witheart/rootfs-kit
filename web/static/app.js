@@ -234,14 +234,31 @@
     }
   });
 
+  // User account popover menu (bottom-left sidebar)
+  function closeUserMenu() {
+    $('user-menu-popover').classList.add('hidden');
+  }
+  $('btn-user-menu-toggle').addEventListener('click', (e) => {
+    e.stopPropagation();
+    $('user-menu-popover').classList.toggle('hidden');
+  });
+  document.addEventListener('click', (e) => {
+    const pop = $('user-menu-popover');
+    const btn = $('btn-user-menu-toggle');
+    if (pop && !pop.classList.contains('hidden') && !pop.contains(e.target) && !btn.contains(e.target)) {
+      closeUserMenu();
+    }
+  });
+
   $('btn-logout').addEventListener('click', async () => {
+    closeUserMenu();
     try { await api('/api/auth/logout', { method: 'POST' }); } catch (_) {}
     state.user = null;
     $('chpw-modal').classList.add('hidden');
     showLogin(`构建机: ${state.hostname}`);
   });
 
-  $('btn-open-chpw').addEventListener('click', () => openChangePasswordModal(false));
+  $('btn-open-chpw').addEventListener('click', () => { closeUserMenu(); openChangePasswordModal(false); });
   $('chpw-cancel-btn').addEventListener('click', () => $('chpw-modal').classList.add('hidden'));
   $('chpw-logout-btn').addEventListener('click', () => $('btn-logout').click());
 
@@ -404,7 +421,7 @@
               ${sharedOthers ? `<div class="mt-4"><span class="badge badge-warn">⚠ 根文件仓库同时被 ${sharedOthers} 个其他账号/配置引用</span></div>` : ''}
               ${p.can_edit ? `
                 <div class="profile-tile-actions">
-                  <button type="button" class="btn btn-secondary btn-xs" onclick="event.stopPropagation();window._editProfileGui('${escJsAttr(p.id)}')">GUI 编辑</button>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="event.stopPropagation();window._editProfileGui('${escJsAttr(p.id)}')">编辑</button>
                   <button type="button" class="btn btn-danger btn-xs" onclick="event.stopPropagation();window._deleteProfile('${escJsAttr(p.id)}','${escJsAttr(p.PROFILE_NAME)}')">删除</button>
                 </div>` : ''}
             </div>`;
@@ -514,9 +531,7 @@
     $('prefs-modal').classList.remove('hidden');
   }
 
-  $('btn-open-prefs').addEventListener('click', openPrefsModal);
-  $('btn-wiz-prefs').addEventListener('click', openPrefsModal);
-  $('btn-git-edit-prefs').addEventListener('click', openPrefsModal);
+  $('btn-open-prefs').addEventListener('click', () => { closeUserMenu(); openPrefsModal(); });
   $('pf-close').addEventListener('click', () => $('prefs-modal').classList.add('hidden'));
   $('pf-cancel-btn').addEventListener('click', () => $('prefs-modal').classList.add('hidden'));
 
@@ -552,41 +567,10 @@
       $('user-display').textContent = state.user.display_name || state.user.username;
       applyUserPreferencesToWizard();
       $('prefs-modal').classList.add('hidden');
-      showToast('个人偏好设置已保存（绑定在您的账号下）');
+      showToast('个人偏好设置已保存');
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
-    }
-  });
-
-  $('btn-save-wiz-prefs').addEventListener('click', async () => {
-    try {
-      const res = await api('/api/auth/preferences', {
-        method: 'PUT',
-        body: {
-          git_name: $('wiz-git-name').value.trim() || state.user.git_name,
-          git_email: $('wiz-git-email').value.trim() || state.user.git_email,
-          preferences: {
-            default_profile: $('wiz-profile').value,
-            default_board: $('wiz-board-host').value.trim(),
-            git_push_user: $('wiz-git-push-user').value.trim(),
-            build_uboot: $('wiz-build-uboot').checked,
-            build_kernel: $('wiz-build-kernel').checked,
-            sync_ko: $('wiz-sync-ko').checked,
-            build_firmware: $('wiz-build-firmware').checked,
-            build_updateimg: $('wiz-build-updateimg').checked,
-            backup_existing: $('wiz-backup-existing').checked,
-            archive_update: $('wiz-archive-update').checked,
-            archive_rootfs: $('wiz-archive-rootfs').checked,
-            nm_policy: $('wiz-nm-policy').value,
-            trash_policy: $('wiz-trash-policy').value,
-          },
-        },
-      });
-      state.user = res.user;
-      showToast('已将当前向导选项保存为您的账号默认偏好');
-    } catch (err) {
-      showToast(err.message, 'err');
     }
   });
 
@@ -635,7 +619,7 @@
       $('np-form').reset();
       $('np-badge').textContent = p.visibility === 'private' ? '编辑私有 Profile' : '编辑公开 Profile';
       $('np-badge').className = `badge ${p.visibility === 'private' ? 'badge-private' : 'badge-info'}`;
-      $('np-title').textContent = `GUI 编辑 Profile：${p.PROFILE_NAME}`;
+      $('np-title').textContent = `编辑 Profile：${p.PROFILE_NAME}`;
       $('np-file-hint').textContent = `配置文件: profiles/${p.file_name}（保存前自动 bash -n 校验并备份旧文件）`;
       $('np-file-hint').classList.remove('hidden');
       $('np-name-label').textContent = 'Profile 显示名称 * (PROFILE_NAME)';
@@ -939,7 +923,7 @@
           <span class="badge badge-info">规则 ${ko.rule_count} 条</span>
           <span class="badge badge-success">就绪 ${ko.ok_count}</span>
           ${ko.miss_count ? `<span class="badge badge-warn">待编译/缺失 ${ko.miss_count}</span>` : ''}
-          ${canOpRepo ? `<button type="button" class="btn btn-primary btn-xs" onclick="window._openKoConfigModal()">可视化配置 .ko</button>` : ''}
+          ${canOpRepo ? `<button type="button" class="btn btn-primary btn-xs" onclick="window._openKoConfigModal()">配置 .ko</button>` : ''}
         </div>
       </div>`;
     const det = state.currentProfileDetail ? state.currentProfileDetail.ko_detected : null;
@@ -960,7 +944,7 @@
               <span class="badge ${cm.cls}" style="margin-left:6px">${escHtml(cm.txt)}</span>
               ${srcs ? `<span class="small muted" style="margin-left:6px">(${escHtml(srcs)})</span>` : ''}
             </div>
-            ${canOpRepo ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window._applyDetectedKo()">按识别结果一键生成并提交 ko_sync.conf</button>` : ''}
+            ${canOpRepo ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window._applyDetectedKo()">一键应用识别结果</button>` : ''}
           </div>
           ${det.stale_build_warning ? `<div class="small" style="color:#fbbf24">⚠ ${escHtml(det.stale_build_warning)}</div>` : ''}
           ${det.mismatch_warning ? `<div class="small" style="color:#f87171">⚠ ${escHtml(det.mismatch_warning)}</div>` : ''}
@@ -1187,6 +1171,9 @@
       if (state.user) {
         if (!$('wiz-git-name').value) $('wiz-git-name').value = state.user.git_name || '';
         if (!$('wiz-git-email').value) $('wiz-git-email').value = state.user.git_email || '';
+        const gn = $('wiz-git-name').value || state.user.git_name || '';
+        const ge = $('wiz-git-email').value || state.user.git_email || '';
+        $('wiz-git-author-summary').textContent = gn && ge ? `提交身份: ${gn} <${ge}>` : '未绑定 Git 身份（请在左下角账号菜单设置）';
       }
 
       renderKoPreview(detail.ko_preview);
@@ -2706,7 +2693,7 @@
       const tipEl = $('cfg-readonly-tip');
       if (!canWriteText) {
         tipEl.textContent = canGuiEdit
-          ? '原始 Bash 源码编辑仅限管理员；您可点击右上角“GUI 表单编辑”安全修改此 Profile。'
+          ? '原始源码编辑仅限管理员；您可点击右上角“编辑”修改此 Profile。'
           : '当前为只读模式（仅管理员或对应创建者可修改）。';
         tipEl.classList.remove('hidden');
       } else {
