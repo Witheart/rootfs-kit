@@ -16,12 +16,15 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=/path/to/rootfs-kit
-# SUDO_USER 用于让底层 SDK 编译与 Git 提交以指定普通用户执行，避免产生 root 属主产物
+# SUDO_USER 与 HOME 用于让底层 SDK 编译、Git 提交及 SSH 免密密钥自动定位到指定构建用户
 Environment=SUDO_USER=your-build-user
+Environment=HOME=/home/your-build-user
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 /path/to/rootfs-kit/web/server.py --host 0.0.0.0 --port 8088
 Restart=on-failure
 RestartSec=3
+# 仅重启 Web 服务主进程，避免重启时误杀正在后台编译内核或打包的独立子任务进程组
+KillMode=process
 
 [Install]
 WantedBy=multi-user.target

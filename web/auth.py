@@ -179,12 +179,50 @@ class AuditLogger:
 
 
 class AuthManager:
-    def __init__(self, users_file: Path) -> None:
+    def __init__(self, users_file: Path, sessions_file: Optional[Path] = None) -> None:
         self.users_file = users_file
+        self.sessions_file = sessions_file
         self._lock = threading.Lock()
         self._sessions: Dict[str, Dict[str, Any]] = {}
         self._users: Dict[str, Dict[str, Any]] = {}
         self.reload()
+        self._load_sessions()
+
+    def _load_sessions(self) -> None:
+        if not self.sessions_file or not self.sessions_file.is_file():
+            return
+        now = time.time()
+        with self._lock:
+            try:
+                data = json.loads(self.sessions_file.read_text(encoding="utf-8"))
+                raw_sess = data.get("sessions", {}) if isinstance(data, dict) else {}
+                loaded: Dict[str, Dict[str, Any]] = {}
+                for tok, s in raw_sess.items():
+                    if not isinstance(s, dict):
+                        continue
+                    if now - float(s.get("last_seen", 0)) <= SESSION_TTL_SECONDS and s.get("username") in self._users:
+                        loaded[tok] = s
+                self._sessions = loaded
+            except Exception:
+                self._sessions = {}
+
+    def _save_sessions_locked(self) -> None:
+        if not self.sessions_file:
+            return
+        try:
+            self.sessions_file.parent.mkdir(parents=True, exist_ok=True)
+            chown_to_invoker(self.sessions_file.parent)
+            tmp_path = self.sessions_file.with_suffix(".json.tmp")
+            tmp_path.write_text(
+                json.dumps({"version": 1, "sessions": self._sessions}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            os.chmod(str(tmp_path), 0o600)
+            os.replace(str(tmp_path), str(self.sessions_file))
+            os.chmod(str(self.sessions_file), 0o600)
+            chown_to_invoker(self.sessions_file)
+        except Exception:
+            pass
 
     def reload(self) -> None:
         with self._lock:
@@ -350,39 +388,6 @@ class AuthManager:
             self._save_locked()
             return sanitize_user_public(rec)
 
-    def update_profile_and_preferences(
-        self,
-        username: str,
-        display_name: Optional[str] = None,
-        git_name: Optional[str] = None,
-        git_email: Optional[str] = None,
-        preferences: Optional[Dict[str, Any]] = None,
-    ) -> Dict[str, Any]:
-        with self._lock:
-            rec = self._users.get(username)
-            if not rec:
-                raise KeyError("用户不存在")
-            rec = dict(rec)
-            if display_name is not None and display_name.strip():
-                rec["display_name"] = display_name.strip()
-            if git_name is not None or git_email is not None:
-                gn = (git_name if git_name is not None else rec.get("git_name", "")).strip()
-                ge = (git_email if git_email is not None else rec.get("git_email", "")).strip()
-                if not gn or not ge:
-                    raise ValueError("Git 姓名与 Git 邮箱不能为空")
-                if "@" not in ge or " " in ge:
-                    raise ValueError("Git 邮箱格式不正确")
-                rec["git_name"] = gn
-                rec["git_email"] = ge
-            if preferences is not None:
-                merged = dict(normalize_preferences(rec.get("preferences")))
-                merged.update(preferences)
-                rec["preferences"] = normalize_preferences(merged)
-            rec["updated_at"] = now_iso()
-            self._users[username] = rec
-            self._save_locked()
-            return sanitize_user_public(rec)
-
     def delete_user(self, username: str) -> None:
         with self._lock:
             if username not in self._users:
@@ -396,6 +401,7 @@ class AuthManager:
             for tok in stale:
                 del self._sessions[tok]
             self._save_locked()
+            self._save_sessions_locked()
 
     def authenticate(self, username: str, password: str) -> Optional[Tuple[str, Dict[str, Any]]]:
         username = (username or "").strip()
@@ -413,6 +419,7 @@ class AuthManager:
                 "last_seen": now,
             }
             self._prune_sessions_locked(now)
+            self._save_sessions_locked()
             return token, sanitize_user_public(rec)
 
     def validate_session(self, token: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -425,19 +432,26 @@ class AuthManager:
                 return None
             if now - sess["last_seen"] > SESSION_TTL_SECONDS:
                 del self._sessions[token]
+                self._save_sessions_locked()
                 return None
             rec = self._users.get(sess["username"])
             if not rec:
                 del self._sessions[token]
+                self._save_sessions_locked()
                 return None
-            sess["last_seen"] = now
+            if now - sess["last_seen"] > 300:
+                sess["last_seen"] = now
+                self._save_sessions_locked()
+            else:
+                sess["last_seen"] = now
             return sanitize_user_public(rec)
 
     def logout(self, token: Optional[str]) -> None:
         if not token:
             return
         with self._lock:
-            self._sessions.pop(token, None)
+            if self._sessions.pop(token, None) is not None:
+                self._save_sessions_locked()
 
     def _prune_sessions_locked(self, now: float) -> None:
         expired = [tok for tok, s in self._sessions.items() if now - s["last_seen"] > SESSION_TTL_SECONDS]

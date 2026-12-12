@@ -52,6 +52,32 @@ rk_ssh_build_common_opts() {
     if [[ -n "$RK_SSH_PORT" ]]; then
         RK_SSH_COMMON_OPTS+=(-p "$RK_SSH_PORT")
     fi
+    # When running as root under systemd (HOME=/root), inherit build user's ~/.ssh keys & known_hosts
+    local has_identity=0 has_known=0
+    if [[ "$extra_opts_str" == *"-i "* || "$extra_opts_str" == *"IdentityFile="* ]]; then
+        has_identity=1
+    fi
+    if [[ "$extra_opts_str" == *"UserKnownHostsFile="* ]]; then
+        has_known=1
+    fi
+    if [[ $EUID -eq 0 ]]; then
+        local key_user="${SDK_USER:-${SUDO_USER:-}}"
+        if [[ -n "$key_user" && "$key_user" != "root" ]]; then
+            local key_home
+            key_home="$(getent passwd "$key_user" 2>/dev/null | cut -d: -f6 || true)"
+            if [[ -n "$key_home" && -d "${key_home}/.ssh" ]]; then
+                if [[ $has_identity -eq 0 ]]; then
+                    local kf
+                    for kf in "${key_home}/.ssh/id_ed25519" "${key_home}/.ssh/id_rsa" "${key_home}/.ssh/id_ecdsa"; do
+                        [[ -f "$kf" ]] && RK_SSH_COMMON_OPTS+=(-i "$kf")
+                    done
+                fi
+                if [[ $has_known -eq 0 && -f "${key_home}/.ssh/known_hosts" ]]; then
+                    RK_SSH_COMMON_OPTS+=(-o "UserKnownHostsFile=${key_home}/.ssh/known_hosts")
+                fi
+            fi
+        fi
+    fi
     if [[ -n "$extra_opts_str" ]]; then
         local tok
         # shellcheck disable=SC2206
