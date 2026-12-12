@@ -3208,6 +3208,71 @@
       const q = sel.value ? `?profile=${encodeURIComponent(sel.value)}` : '';
       const res = await api(`/api/archives${q}`);
       const items = res.archives || [];
+      const sum = res.summary || null;
+      const dash = $('archives-dashboard');
+      if (sum && sum.total_count > 0) {
+        const relPct = sum.total_bytes > 0 ? Math.round((sum.release_bytes / sum.total_bytes) * 1000) / 10 : 0;
+        const bakPct = sum.total_bytes > 0 ? Math.max(0, Math.round((100 - relPct) * 10) / 10) : 0;
+        const profRows = (sum.by_profile || []).map((pr) => `
+          <div class="arch-prof-row" onclick="window._filterArchiveProfile('${escJsAttr(pr.profile_safe)}')" title="点击按该 Profile 筛选">
+            <div class="arch-prof-top">
+              <span class="arch-prof-name">${escHtml(pr.profile_name)}${pr.profile_owner ? ` <span class="muted">(${escHtml(pr.profile_owner)})</span>` : ''}</span>
+              <span class="mono small">${formatBytes(pr.total_bytes)} <span class="muted">(${pr.share_pct}%)</span></span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, pr.share_pct)}%"></div></div>
+          </div>`).join('');
+        const diskRows = (sum.disks || []).map((dk) => {
+          const freeGb = dk.free_bytes / (1024 ** 3);
+          const lvl = dk.used_pct >= 90 || freeGb < 20 ? 'danger' : (dk.used_pct >= 80 || freeGb < 50 ? 'warn' : '');
+          return `
+            <div class="disk-item" style="margin-bottom:6px">
+              <div class="disk-row">
+                <div class="disk-head-left">
+                  <span class="disk-mount">${escHtml(dk.mount)}</span>
+                  <span class="disk-pct ${lvl}">${dk.used_pct}%</span>
+                </div>
+                <span class="disk-cap"><span class="muted">剩</span> ${formatBytes(dk.free_bytes)} <span class="muted">/ ${formatBytes(dk.total_bytes)}</span></span>
+              </div>
+              <div class="bar-track"><div class="bar-fill ${lvl}" style="width:${Math.min(100, dk.used_pct)}%"></div></div>
+              <div class="disk-sub">本页归档占 ${formatBytes(dk.archive_bytes)} (${dk.archive_pct}%)</div>
+            </div>`;
+        }).join('');
+
+        dash.innerHTML = `
+          <div class="arch-stat-card">
+            <div class="arch-stat-head">
+              <span>归档总占用</span>
+              <span class="badge badge-neutral">共 ${sum.total_count} 项</span>
+            </div>
+            <div class="arch-big-num">${formatBytes(sum.total_bytes)}</div>
+            <div class="arch-stack-bar">
+              <div class="arch-stack-rel" style="width:${relPct}%"></div>
+              <div class="arch-stack-bak" style="width:${bakPct}%"></div>
+            </div>
+            <div class="arch-legend">
+              <span><i class="arch-dot rel"></i>正式发布 ${sum.release_count} 份 · ${formatBytes(sum.release_bytes)}</span>
+              <span><i class="arch-dot bak"></i>覆盖前备份 ${sum.backup_count} 份 · ${formatBytes(sum.backup_bytes)}</span>
+            </div>
+          </div>
+          <div class="arch-stat-card">
+            <div class="arch-stat-head">
+              <span>Profile 占用分布</span>
+              <span class="small muted">${sel.value ? '当前筛选' : '点击可筛选'}</span>
+            </div>
+            <div class="arch-prof-list">${profRows || '<span class="muted small">无数据</span>'}</div>
+          </div>
+          <div class="arch-stat-card">
+            <div class="arch-stat-head">
+              <span>归档磁盘余量</span>
+            </div>
+            <div>${diskRows || '<span class="muted small">无数据</span>'}</div>
+          </div>`;
+        dash.classList.remove('hidden');
+      } else {
+        dash.innerHTML = '';
+        dash.classList.add('hidden');
+      }
+
       const wrap = $('archives-list');
       if (!items.length) {
         wrap.innerHTML = '<div class="card"><div class="card-body muted">当前未发现发布归档记录。</div></div>';
@@ -3222,6 +3287,7 @@
                 ${a.profile_visibility === 'private' ? '<span class="badge badge-private">私有</span>' : ''}
                 ${a.is_latest ? '<span class="badge badge-success">LATEST</span>' : ''}
                 ${a.is_backup ? '<span class="badge badge-warn">覆盖前备份</span>' : '<span class="badge badge-info">正式发布</span>'}
+                ${a.display_time ? `<span class="small muted mono">${escHtml(a.display_time)}</span>` : ''}
               </div>
               <div class="mt-4">${escHtml(a.commit_message || '(无版本说明)')}</div>
               <div class="small muted mono mt-4">
@@ -3258,6 +3324,13 @@
       showToast(err.message, 'err');
     }
   }
+
+  window._filterArchiveProfile = (profileSafe) => {
+    const sel = $('arch-profile-filter');
+    if (!sel) return;
+    sel.value = sel.value === profileSafe ? '' : profileSafe;
+    loadArchives();
+  };
 
   window._deleteArchive = async (profileSafe, release, sizeStr) => {
     if (!confirm(`确定要永久删除归档 "${profileSafe} / ${release}"（约 ${sizeStr}）吗？此操作不可恢复。`)) return;

@@ -2965,6 +2965,21 @@ done
                     except Exception:
                         continue
 
+                # Compute unified chronological sort key (newest first across releases & pre_backup_*)
+                sort_ts = 0.0
+                m_ts = re.search(r"(\d{8}_\d{6})", sub.name)
+                if m_ts:
+                    try:
+                        sort_ts = datetime.strptime(m_ts.group(1), "%Y%m%d_%H%M%S").timestamp()
+                    except Exception:
+                        sort_ts = 0.0
+                if sort_ts <= 0.0:
+                    try:
+                        sort_ts = sub.stat().st_mtime
+                    except Exception:
+                        sort_ts = 0.0
+                display_time = datetime.fromtimestamp(sort_ts).strftime("%Y-%m-%d %H:%M:%S") if sort_ts > 0 else ""
+
                 items.append({
                     "profile_id": p["id"],
                     "profile_name": p["PROFILE_NAME"],
@@ -2978,6 +2993,8 @@ done
                     "is_backup": is_backup,
                     "commit_message": binfo.get("COMMIT_MESSAGE", ""),
                     "build_timestamp": binfo.get("BUILD_TIMESTAMP", ""),
+                    "display_time": display_time,
+                    "sort_ts": sort_ts,
                     "kernel_version": meta.get("KERNEL_VERSION") or binfo.get("KERNEL_VERSION", ""),
                     "kernel_branch": meta.get("KERNEL_BRANCH", ""),
                     "kernel_commit": meta.get("KERNEL_COMMIT", ""),
@@ -2988,8 +3005,89 @@ done
                     "files": files,
                 })
 
-        items.sort(key=lambda x: x["release"], reverse=True)
+        items.sort(key=lambda x: (x.get("sort_ts", 0.0), x["release"]), reverse=True)
         return items
+
+    def summarize_archives(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Build archive disk usage dashboard metrics (totals, release vs backup, per-profile, per-disk)."""
+        total_bytes = 0
+        release_bytes = 0
+        release_count = 0
+        backup_bytes = 0
+        backup_count = 0
+        by_prof: Dict[str, Dict[str, Any]] = {}
+        disk_map: Dict[int, Dict[str, Any]] = {}
+
+        for it in items:
+            sz = int(it.get("total_bytes") or 0)
+            is_bak = bool(it.get("is_backup"))
+            total_bytes += sz
+            if is_bak:
+                backup_bytes += sz
+                backup_count += 1
+            else:
+                release_bytes += sz
+                release_count += 1
+
+            psafe = str(it.get("profile_safe") or "")
+            if psafe not in by_prof:
+                by_prof[psafe] = {
+                    "profile_safe": psafe,
+                    "profile_name": it.get("profile_name") or psafe,
+                    "profile_owner": it.get("profile_owner") or "",
+                    "total_bytes": 0,
+                    "release_count": 0,
+                    "backup_count": 0,
+                }
+            by_prof[psafe]["total_bytes"] += sz
+            if is_bak:
+                by_prof[psafe]["backup_count"] += 1
+            else:
+                by_prof[psafe]["release_count"] += 1
+
+            dp = str(it.get("dir_path") or "")
+            if dp and os.path.exists(dp):
+                try:
+                    dev = os.stat(dp).st_dev
+                    if dev not in disk_map:
+                        du = shutil.disk_usage(dp)
+                        mnt = dp
+                        while mnt != "/" and os.path.ismount(mnt) is False:
+                            parent = os.path.dirname(mnt)
+                            if parent == mnt:
+                                break
+                            mnt = parent
+                        used_pct = round((du.used / du.total) * 100, 1) if du.total else 0.0
+                        disk_map[dev] = {
+                            "mount": mnt,
+                            "total_bytes": du.total,
+                            "free_bytes": du.free,
+                            "used_pct": used_pct,
+                            "archive_bytes": 0,
+                        }
+                    disk_map[dev]["archive_bytes"] += sz
+                except Exception:
+                    pass
+
+        prof_list = sorted(by_prof.values(), key=lambda x: x["total_bytes"], reverse=True)
+        for pr in prof_list:
+            pr["share_pct"] = round((pr["total_bytes"] / total_bytes) * 100, 1) if total_bytes > 0 else 0.0
+
+        disks_list: List[Dict[str, Any]] = []
+        for dk in sorted(disk_map.values(), key=lambda x: x["archive_bytes"], reverse=True):
+            dk["archive_pct"] = round((dk["archive_bytes"] / dk["total_bytes"]) * 100, 2) if dk["total_bytes"] > 0 else 0.0
+            disks_list.append(dk)
+
+        return {
+            "total_bytes": total_bytes,
+            "total_count": len(items),
+            "release_bytes": release_bytes,
+            "release_count": release_count,
+            "backup_bytes": backup_bytes,
+            "backup_count": backup_count,
+            "by_profile": prof_list,
+            "disks": disks_list,
+        }
 
     def resolve_archive_file(self, profile_safe: str, release: str, filename: str, user: Optional[Dict[str, Any]] = None) -> Path:
         for seg in (profile_safe, release, filename):

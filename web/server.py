@@ -446,7 +446,9 @@ class RequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/archives":
                 pf = qs.get("profile", [None])[0]
-                self._send_json(200, {"archives": self.ctx.inspector.list_archives(pf, user=user)})
+                items = self.ctx.inspector.list_archives(pf, user=user)
+                summary = self.ctx.inspector.summarize_archives(items)
+                self._send_json(200, {"archives": items, "summary": summary})
                 return
 
             if path == "/api/archives/download":
