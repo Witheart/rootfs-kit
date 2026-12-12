@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,6 +22,40 @@ LOCK_DIR = Path(os.environ.get("LOCK_DIR", "/tmp/rootfs_kit_locks"))
 
 def _default_sdk_user() -> str:
     return os.environ.get("SUDO_USER") or os.environ.get("USER") or pwd.getpwuid(os.getuid()).pw_name
+
+
+def write_git_askpass_script(secret_dir: Path, sdk_user: str, git_user: str, git_password: str) -> Path:
+    """Create a one-shot GIT_ASKPASS script with a call-count cap (prevents git-lfs 2.x infinite 401 loop)."""
+    os.chmod(str(secret_dir), 0o711)
+    cnt_path = secret_dir / "askpass.cnt"
+    cnt_path.write_text("0\n", encoding="utf-8")
+    os.chmod(str(cnt_path), 0o600)
+    chown_to_user(cnt_path, sdk_user)
+
+    askpass_path = secret_dir / "git_askpass.sh"
+    u_q = shlex.quote(git_user)
+    p_q = shlex.quote(git_password)
+    c_q = shlex.quote(str(cnt_path))
+    script = (
+        "#!/bin/bash\n"
+        f"CNT_FILE={c_q}\n"
+        "n=$(cat \"$CNT_FILE\" 2>/dev/null || echo 0)\n"
+        "[[ \"$n\" =~ ^[0-9]+$ ]] || n=0\n"
+        "n=$((n + 1))\n"
+        "printf '%s\\n' \"$n\" > \"$CNT_FILE\" 2>/dev/null || true\n"
+        "if [[ \"$n\" -gt 8 ]]; then\n"
+        "  echo '错误: Git HTTP 认证多次被远端拒绝（密码错误或无权限），已中止重试。' >&2\n"
+        "  exit 1\n"
+        "fi\n"
+        "case \"$1\" in\n"
+        f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
+        f"  *) printf '%s\\n' {p_q} ;;\n"
+        "esac\n"
+    )
+    askpass_path.write_text(script, encoding="utf-8")
+    os.chmod(str(askpass_path), 0o700)
+    chown_to_user(askpass_path, sdk_user)
+    return askpass_path
 
 
 def run_as_user(user: str, cmd: List[str], env_extra: Optional[Dict[str, str]] = None, cwd: Optional[str] = None, timeout: int = 30) -> subprocess.CompletedProcess:
@@ -1209,19 +1244,7 @@ class Inspector:
                 env_extra["GIT_LFS_SKIP_SMUDGE"] = "1"
             if git_password:
                 secret_dir = Path(tempfile.mkdtemp(prefix="rk_fetch_sec_", dir="/tmp"))
-                os.chmod(str(secret_dir), 0o711)
-                askpass = secret_dir / "askpass.sh"
-                u_q = shlex.quote(git_user)
-                p_q = shlex.quote(git_password)
-                askpass.write_text(
-                    "#!/bin/bash\ncase \"$1\" in\n"
-                    f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
-                    f"  *) printf '%s\\n' {p_q} ;;\n"
-                    "esac\n",
-                    encoding="utf-8",
-                )
-                os.chmod(str(askpass), 0o700)
-                chown_to_user(askpass, sdk_user)
+                askpass = write_git_askpass_script(secret_dir, sdk_user, git_user, git_password)
                 env_extra["GIT_ASKPASS"] = str(askpass)
 
             p = run_as_user(sdk_user, ["git", "-C", repo_dir, "fetch", "--prune", "origin"], env_extra=env_extra, timeout=90)
@@ -1289,19 +1312,7 @@ class Inspector:
             env_extra: Dict[str, str] = {"GIT_TERMINAL_PROMPT": "0"}
             if git_password:
                 secret_dir = Path(tempfile.mkdtemp(prefix="rk_push_sec_", dir="/tmp"))
-                os.chmod(str(secret_dir), 0o711)
-                askpass = secret_dir / "askpass.sh"
-                u_q = shlex.quote(git_user)
-                p_q = shlex.quote(git_password)
-                askpass.write_text(
-                    "#!/bin/bash\ncase \"$1\" in\n"
-                    f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
-                    f"  *) printf '%s\\n' {p_q} ;;\n"
-                    "esac\n",
-                    encoding="utf-8",
-                )
-                os.chmod(str(askpass), 0o700)
-                chown_to_user(askpass, sdk_user)
+                askpass = write_git_askpass_script(secret_dir, sdk_user, git_user, git_password)
                 env_extra["GIT_ASKPASS"] = str(askpass)
 
             p_up = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], timeout=10)
@@ -1647,6 +1658,21 @@ class Inspector:
 
         # Put current branch at the top, keep rest sorted by committerdate desc
         branches.sort(key=lambda b: (0 if b["is_current"] else 1))
+
+        # Detect whether origin requires HTTP auth and whether a credential helper is configured
+        p_rem = run_as_user(sdk_user, ["git", "-C", repo_dir, "remote", "get-url", "origin"], timeout=5)
+        remote_url = p_rem.stdout.strip() if p_rem.returncode == 0 else ""
+        remote_is_http = remote_url.startswith(("http://", "https://"))
+        remote_user = ""
+        if remote_is_http:
+            try:
+                parsed = urllib.parse.urlparse(remote_url)
+                remote_user = urllib.parse.unquote(parsed.username or "")
+            except Exception:
+                remote_user = ""
+        p_cred = run_as_user(sdk_user, ["git", "-C", repo_dir, "config", "--get", "credential.helper"], timeout=5)
+        has_credential_helper = bool(p_cred.returncode == 0 and p_cred.stdout.strip())
+
         return {
             "repo_dir": repo_dir,
             "current_branch": current_branch,
@@ -1654,6 +1680,9 @@ class Inspector:
             "total": len(branches),
             "with_base": with_base,
             "without_base": without_base,
+            "remote_is_http": remote_is_http,
+            "remote_user": remote_user,
+            "has_credential_helper": has_credential_helper,
             "lfs_cache": self.inspect_lfs_cache(repo_dir),
             "branches": branches,
         }
@@ -2507,19 +2536,7 @@ class Inspector:
             env_extra: Dict[str, str] = {"GIT_TERMINAL_PROMPT": "0"}
             if git_password:
                 secret_dir = Path(tempfile.mkdtemp(prefix="rk_lfs_sec_", dir="/tmp"))
-                os.chmod(str(secret_dir), 0o711)
-                askpass = secret_dir / "askpass.sh"
-                u_q = shlex.quote(git_user)
-                p_q = shlex.quote(git_password)
-                askpass.write_text(
-                    "#!/bin/bash\ncase \"$1\" in\n"
-                    f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
-                    f"  *) printf '%s\\n' {p_q} ;;\n"
-                    "esac\n",
-                    encoding="utf-8",
-                )
-                os.chmod(str(askpass), 0o700)
-                chown_to_user(askpass, sdk_user)
+                askpass = write_git_askpass_script(secret_dir, sdk_user, git_user, git_password)
                 env_extra["GIT_ASKPASS"] = str(askpass)
 
             # 1) Try local LFS cache checkout first (instant & offline when cached)

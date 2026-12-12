@@ -1,72 +1,72 @@
 :root {
-  /* 护眼柔暗（低对比暖岩灰，借鉴 GitHub Dimmed / Nord，避免纯黑高反差刺眼） */
-  --bg: #1e232a;
-  --bg-elev: #242a33;
-  --bg-card: #2a313c;
-  --bg-sub: #222831;
-  --bg-term: #181c22;
-  --bg-input-hi: #1b2028;
-  --border: #38414d;
-  --border-hi: #4a5564;
-  --text: #c7d0dc;
-  --text-strong: #dce3ec;
-  --muted: #8b95a3;
-  --primary: #5282bf;
-  --primary-hi: #4472ad;
-  --primary-soft: rgba(82, 130, 191, 0.16);
-  --primary-border: rgba(82, 130, 191, 0.42);
-  --success: #45a477;
-  --success-fg: #8fd1b0;
-  --warn: #c7983e;
-  --warn-fg: #e2c27d;
-  --danger: #c96262;
-  --danger-fg: #e5a3a3;
-  --info: #5d9ec9;
-  --info-fg: #9cc6e4;
-  --code-bg: rgba(125, 165, 210, 0.13);
-  --code-fg: #a2c4e3;
-  --hover-tint: rgba(255, 255, 255, 0.04);
-  --shadow: rgba(0, 0, 0, 0.36);
-  --scroll-track: #1e232a;
-  --scroll-thumb: #3e4756;
-  --scroll-thumb-hi: #535f73;
+  /* GitHub Primer — Dark Dimmed 官方配色体系 (https://primer.style) */
+  --bg: #1c2128;             /* canvas.inset */
+  --bg-elev: #22272e;        /* canvas.default */
+  --bg-card: #22272e;        /* canvas.default */
+  --bg-sub: #2d333b;         /* canvas.subtle */
+  --bg-term: #1c2128;        /* canvas.inset */
+  --bg-input-hi: #1c2128;
+  --border: #373e47;         /* border.muted */
+  --border-hi: #444c56;      /* border.default */
+  --text: #adbac7;           /* fg.default */
+  --text-strong: #cdd9e5;    /* emphasis heading */
+  --muted: #768390;          /* fg.muted */
+  --primary: #316dca;        /* accent.emphasis */
+  --primary-hi: #4184e4;     /* accent hover */
+  --primary-soft: rgba(65, 132, 228, 0.15);
+  --primary-border: rgba(83, 155, 245, 0.45);
+  --success: #347d39;        /* success.emphasis */
+  --success-fg: #57ab5a;     /* success.fg */
+  --warn: #966600;           /* attention.emphasis */
+  --warn-fg: #c69026;        /* attention.fg */
+  --danger: #c93c37;         /* danger.emphasis */
+  --danger-fg: #e5534b;      /* danger.fg */
+  --info: #539bf5;           /* accent.fg */
+  --info-fg: #539bf5;        /* accent.fg */
+  --code-bg: rgba(99, 110, 123, 0.32);
+  --code-fg: #6cb6ff;
+  --hover-tint: rgba(144, 157, 171, 0.1);
+  --shadow: rgba(0, 0, 0, 0.42);
+  --scroll-track: #1c2128;
+  --scroll-thumb: #444c56;
+  --scroll-thumb-hi: #545d68;
   --radius: 10px;
   --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
-/* 可选清爽浅色主题（柔和纸白低眩光） */
+/* GitHub Primer — Light Default 官方配色体系 */
 [data-theme="light"] {
-  --bg: #eff2f6;
-  --bg-elev: #f7f9fb;
-  --bg-card: #ffffff;
-  --bg-sub: #f4f6f9;
-  --bg-term: #21262d;
+  --bg: #f6f8fa;             /* canvas.subtle */
+  --bg-elev: #ffffff;        /* canvas.default */
+  --bg-card: #ffffff;        /* canvas.default */
+  --bg-sub: #f6f8fa;         /* canvas.subtle */
+  --bg-term: #22272e;        /* Primer Dark Dimmed terminal */
   --bg-input-hi: #ffffff;
-  --border: #d7dee7;
-  --border-hi: #bcc6d4;
-  --text: #2c3542;
-  --text-strong: #1a222d;
-  --muted: #657183;
-  --primary: #3d6fb2;
-  --primary-hi: #305d9b;
-  --primary-soft: rgba(61, 111, 178, 0.11);
-  --primary-border: rgba(61, 111, 178, 0.38);
-  --success: #2f8f63;
-  --success-fg: #1f6b48;
-  --warn: #b88224;
-  --warn-fg: #8a5e10;
-  --danger: #c04848;
-  --danger-fg: #9c2e2e;
-  --info: #367db0;
-  --info-fg: #26608a;
-  --code-bg: rgba(61, 111, 178, 0.09);
-  --code-fg: #2c5b94;
-  --hover-tint: rgba(20, 35, 60, 0.045);
-  --shadow: rgba(15, 23, 42, 0.14);
-  --scroll-track: #edf0f4;
-  --scroll-thumb: #c5ceda;
-  --scroll-thumb-hi: #a7b4c4;
+  --border: #d0d7de;         /* border.default */
+  --border-hi: #afb8c1;      /* neutral.muted */
+  --text: #1f2328;           /* fg.default */
+  --text-strong: #1f2328;
+  --muted: #656d76;          /* fg.muted */
+  --primary: #0969da;        /* accent.emphasis */
+  --primary-hi: #0550ae;
+  --primary-soft: rgba(9, 105, 218, 0.1);
+  --primary-border: rgba(9, 105, 218, 0.4);
+  --success: #1f883d;        /* success.emphasis */
+  --success-fg: #1a7f37;     /* success.fg */
+  --warn: #9a6700;           /* attention.emphasis */
+  --warn-fg: #9a6700;        /* attention.fg */
+  --danger: #cf222e;         /* danger.emphasis */
+  --danger-fg: #d1242f;      /* danger.fg */
+  --info: #0969da;           /* accent.fg */
+  --info-fg: #0969da;
+  --code-bg: rgba(175, 184, 193, 0.22);
+  --code-fg: #0550ae;
+  --hover-tint: rgba(208, 215, 222, 0.32);
+  --shadow: rgba(31, 35, 40, 0.15);
+  --scroll-track: #f6f8fa;
+  --scroll-thumb: #c5ced8;
+  --scroll-thumb-hi: #9aa5b1;
 }
 
 * {
@@ -128,9 +128,9 @@ code {
 .login-brand h1 { font-size: 19px; color: var(--text-strong); }
 .brand-badge {
   width: 40px; height: 40px; border-radius: 10px;
-  background: linear-gradient(135deg, #4b7bb8, #4b96a8);
+  background: linear-gradient(135deg, #316dca, #539bf5);
   display: flex; align-items: center; justify-content: center;
-  font-weight: 700; font-size: 15px; color: #f1f5f9; flex-shrink: 0;
+  font-weight: 700; font-size: 15px; color: #ffffff; flex-shrink: 0;
 }
 .info-pill {
   background: var(--bg-sub); border: 1px solid var(--border);
@@ -290,31 +290,31 @@ code {
   padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
   white-space: nowrap; flex-shrink: 0;
 }
-.badge-neutral { background: rgba(140, 152, 168, 0.16); color: var(--text); }
-.badge-info { background: rgba(93, 158, 201, 0.16); color: var(--info-fg); }
-.badge-success { background: rgba(69, 164, 119, 0.16); color: var(--success-fg); }
-.badge-warn { background: rgba(199, 152, 62, 0.16); color: var(--warn-fg); }
-.badge-danger { background: rgba(201, 98, 98, 0.16); color: var(--danger-fg); }
-.badge-private { background: rgba(154, 114, 204, 0.18); color: #c7a9eb; }
-[data-theme="light"] .badge-private { color: #6c46a8; }
+.badge-neutral { background: rgba(118, 131, 144, 0.18); color: var(--text); }
+.badge-info { background: rgba(83, 155, 245, 0.16); color: var(--info-fg); }
+.badge-success { background: rgba(87, 171, 90, 0.16); color: var(--success-fg); }
+.badge-warn { background: rgba(198, 144, 38, 0.16); color: var(--warn-fg); }
+.badge-danger { background: rgba(229, 83, 75, 0.16); color: var(--danger-fg); }
+.badge-private { background: rgba(176, 131, 240, 0.18); color: #b083f0; }
+[data-theme="light"] .badge-private { color: #8250df; background: rgba(130, 80, 223, 0.12); }
 
 /* Buttons (never wrap/squish vertically) */
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   border: 1px solid transparent; border-radius: 7px;
   padding: 8px 14px; font-size: 13px; font-weight: 600;
-  cursor: pointer; text-decoration: none; transition: 0.15s; color: #f4f7fb;
+  cursor: pointer; text-decoration: none; transition: 0.15s; color: #ffffff;
   white-space: nowrap; flex-shrink: 0;
 }
 .btn:disabled { opacity: 0.48; cursor: not-allowed; }
 .btn-primary { background: var(--primary); }
 .btn-primary:hover:not(:disabled) { background: var(--primary-hi); }
-.btn-secondary { background: var(--bg-sub); border-color: var(--border-hi); color: var(--text); }
+.btn-secondary { background: var(--bg-sub); border-color: var(--border-hi); color: var(--text-strong); }
 .btn-secondary:hover:not(:disabled) { background: var(--hover-tint); border-color: var(--primary-border); color: var(--text-strong); }
-.btn-danger { background: #a84949; color: #f8f2f2; }
-.btn-danger:hover:not(:disabled) { background: #bc5555; }
-.btn-warn { background: #b4842f; color: #fdfaf3; }
-.btn-warn:hover:not(:disabled) { background: #c79438; }
+.btn-danger { background: var(--danger); color: #ffffff; }
+.btn-danger:hover:not(:disabled) { background: #e5534b; }
+.btn-warn { background: var(--warn); color: #ffffff; }
+.btn-warn:hover:not(:disabled) { background: #ae7c14; }
 .btn-ghost { background: transparent; border-color: var(--border); color: var(--muted); }
 .btn-ghost:hover:not(:disabled) { color: var(--text-strong); border-color: var(--border-hi); background: var(--hover-tint); }
 .btn-sm { padding: 5px 11px; font-size: 12px; }
@@ -372,14 +372,14 @@ input:focus, select:focus, textarea:focus { border-color: var(--primary); }
   border-color: var(--primary); background: var(--primary-soft);
 }
 
-/* Alerts */
+/* Alerts (GitHub Primer translucent accents) */
 .alert {
   padding: 9px 13px; border-radius: 8px; border: 1px solid; font-size: 13px;
 }
-.alert-info { background: rgba(93, 158, 201, 0.1); border-color: rgba(93, 158, 201, 0.32); color: var(--info-fg); }
-.alert-success { background: rgba(69, 164, 119, 0.11); border-color: rgba(69, 164, 119, 0.32); color: var(--success-fg); }
-.alert-warn { background: rgba(199, 152, 62, 0.11); border-color: rgba(199, 152, 62, 0.35); color: var(--warn-fg); }
-.alert-danger { background: rgba(201, 98, 98, 0.11); border-color: rgba(201, 98, 98, 0.36); color: var(--danger-fg); }
+.alert-info { background: rgba(65, 132, 228, 0.12); border-color: rgba(83, 155, 245, 0.36); color: var(--info-fg); }
+.alert-success { background: rgba(87, 171, 90, 0.12); border-color: rgba(87, 171, 90, 0.38); color: var(--success-fg); }
+.alert-warn { background: rgba(198, 144, 38, 0.12); border-color: rgba(198, 144, 38, 0.4); color: var(--warn-fg); }
+.alert-danger { background: rgba(229, 83, 75, 0.12); border-color: rgba(229, 83, 75, 0.4); color: var(--danger-fg); }
 
 .meta-strip {
   display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 10px;
@@ -505,17 +505,17 @@ tr:hover td { background: var(--hover-tint); }
   color: var(--muted); padding: 40px;
 }
 
-/* Soft ANSI colors */
+/* GitHub Primer Dark Dimmed official ANSI colors */
 .ansi-bold { font-weight: 700; }
-.ansi-30 { color: #7b8798; }
-.ansi-31 { color: #e08282; }
-.ansi-32 { color: #6bc49c; }
-.ansi-33 { color: #deb768; }
-.ansi-34 { color: #7fb2e6; }
-.ansi-35 { color: #c39ce6; }
-.ansi-36 { color: #70c3d4; }
-.ansi-37 { color: #d0d8e3; }
-.ansi-90 { color: #909bad; }
+.ansi-30 { color: #545d68; }
+.ansi-31 { color: #f47067; }
+.ansi-32 { color: #57ab5a; }
+.ansi-33 { color: #c69026; }
+.ansi-34 { color: #539bf5; }
+.ansi-35 { color: #b083f0; }
+.ansi-36 { color: #39c5cf; }
+.ansi-37 { color: #adbac7; }
+.ansi-90 { color: #768390; }
 
 /* Archives */
 .archive-list { display: flex; flex-direction: column; gap: 12px; }

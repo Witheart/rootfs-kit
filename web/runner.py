@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .auth import chown_to_invoker, now_iso
-from .inspector import Inspector, can_operate_repo, chown_to_user, probe_resource_lock
+from .inspector import Inspector, can_operate_repo, chown_to_user, probe_resource_lock, write_git_askpass_script
 
 EVENT_MARKER = "@@RK_EVENT@@"
 
@@ -625,21 +625,7 @@ class JobManager:
 
             if git_push_password:
                 # Allow SDK_USER to execute askpass inside secret_dir (used for BOTH auto-push AND on-demand LFS pull)
-                os.chmod(str(secret_dir), 0o711)
-                askpass_path = secret_dir / "git_askpass.sh"
-                # Safe single-quoted shell script returning username/password by prompt
-                u_q = shlex.quote(git_push_user)
-                p_q = shlex.quote(git_push_password)
-                askpass_script = (
-                    "#!/bin/bash\n"
-                    "case \"$1\" in\n"
-                    f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
-                    f"  *) printf '%s\\n' {p_q} ;;\n"
-                    "esac\n"
-                )
-                askpass_path.write_text(askpass_script, encoding="utf-8")
-                os.chmod(str(askpass_path), 0o700)
-                chown_to_user(askpass_path, prof["SDK_USER"])
+                askpass_path = write_git_askpass_script(secret_dir, prof["SDK_USER"], git_push_user, git_push_password)
         except Exception:
             shutil.rmtree(str(secret_dir), ignore_errors=True)
             raise
@@ -836,20 +822,7 @@ class JobManager:
         askpass_path: Optional[Path] = None
         try:
             if git_password:
-                os.chmod(str(secret_dir), 0o711)
-                askpass_path = secret_dir / "git_askpass.sh"
-                u_q = shlex.quote(git_user)
-                p_q = shlex.quote(git_password)
-                askpass_path.write_text(
-                    "#!/bin/bash\n"
-                    "case \"$1\" in\n"
-                    f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
-                    f"  *) printf '%s\\n' {p_q} ;;\n"
-                    "esac\n",
-                    encoding="utf-8",
-                )
-                os.chmod(str(askpass_path), 0o700)
-                chown_to_user(askpass_path, prof["SDK_USER"])
+                askpass_path = write_git_askpass_script(secret_dir, prof["SDK_USER"], git_user, git_password)
         except Exception:
             shutil.rmtree(str(secret_dir), ignore_errors=True)
             raise

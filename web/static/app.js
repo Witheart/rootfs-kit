@@ -2297,7 +2297,7 @@
     bmUpdateFooterAndSubmit();
   }
 
-  function bmUpdateCredVisibility() {
+  function bmComputeCredRequirement() {
     const autoPush = $('bm-auto-push').checked;
     let needsLfsFetch = false;
     if (bmState.sourceMode === 'commit' && bmState.selectedCommit && bmState.selectedFile) {
@@ -2306,13 +2306,23 @@
         needsLfsFetch = true;
       }
     }
-    const show = autoPush || needsLfsFetch;
-    $('bm-cred-box').classList.toggle('hidden', !show);
-    if (show) {
+    const remoteNeedsHttpAuth = Boolean(bmState.data && bmState.data.remote_is_http && !bmState.data.has_credential_helper);
+    return { autoPush, needsLfsFetch, show: autoPush || needsLfsFetch, mustPass: (autoPush || needsLfsFetch) && remoteNeedsHttpAuth };
+  }
+
+  function bmUpdateCredVisibility() {
+    const req = bmComputeCredRequirement();
+    const box = $('bm-cred-box');
+    box.classList.toggle('hidden', !req.show);
+    box.style.borderColor = req.mustPass ? 'var(--warn)' : '';
+    if (req.show) {
       const reasons = [];
-      if (needsLfsFetch) reasons.push('该提交的 LFS 源文件尚未缓存到本地，需从远端拉取');
-      if (autoPush) reasons.push('已勾选自动推送到远端 origin');
-      $('bm-cred-hint').textContent = `${reasons.join('，且')}；若远端需要 HTTP 认证请填写凭据（仅本次内存生效，绝不落盘）：`;
+      if (req.needsLfsFetch) reasons.push('该提交的 LFS 源文件未缓存在本地，需从远端拉取');
+      if (req.autoPush) reasons.push('已勾选自动推送');
+      $('bm-cred-hint').textContent = req.mustPass
+        ? `⚠ ${reasons.join('，')}；远端为 HTTP 仓库且本机未配置免密凭据，请填写 Git 密码：`
+        : `${reasons.join('，')}；如需 HTTP 认证请填写凭据：`;
+      $('bm-git-pass').placeholder = req.mustPass ? '必填：远端 HTTP 仓库密码 / Token' : '免密仓库可留空';
     }
   }
 
@@ -2570,6 +2580,9 @@
     try {
       const res = await api(`/api/profiles/${encodeURIComponent(pid)}/base-branches`);
       bmState.data = res;
+      if (!$('bm-git-user').value && res.remote_user) {
+        $('bm-git-user').value = res.remote_user;
+      }
       $('bm-repo-path').textContent = `ROOTFS 数据仓: ${res.repo_dir}（当前分支: ${res.current_branch}）`;
       $('bm-summary-badges').innerHTML =
         `共 <strong>${res.total}</strong> 个分支 · <span class="badge badge-success">已建底座 ${res.with_base}</span> <span class="badge badge-warn">未建底座 ${res.without_base}</span>`;
@@ -2674,6 +2687,14 @@
       return;
     }
     const autoPush = $('bm-auto-push').checked;
+    const credReq = bmComputeCredRequirement();
+    if (credReq.mustPass && !$('bm-git-pass').value) {
+      errEl.textContent = '该提交的 LFS 源文件需从远端 HTTP 仓库拉取（且本机未保存免密凭据），请先在上方填写 Git 密码后再启动。';
+      errEl.classList.remove('hidden');
+      $('bm-cred-box').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      $('bm-git-pass').focus();
+      return;
+    }
     const srcDesc = mode === 'local'
       ? `宿主机本地文件 (${localFile})`
       : `${bmState.selectedCommit.short_sha} (${bmState.selectedFile})`;
