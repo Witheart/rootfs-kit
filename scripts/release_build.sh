@@ -1058,7 +1058,13 @@ removed_files = 0
 removed_stanza = False
 
 # 1. Delete files & symlinks recorded in dpkg .list (never escaping root, never removing shared system dirs)
-pkg_private_roots = ("/usr/local/sunlogin", "/opt/todesk")
+pkg_private_roots = (
+    "/usr/local/sunlogin",
+    "/usr/local/awesunhost",
+    "/usr/local/awesun",
+    "/opt/apps/com.oray.sunlogin.client",
+    "/opt/todesk",
+)
 if list_file.is_file():
     lines = [ln.strip() for ln in list_file.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
     dirs_to_prune = []
@@ -1134,25 +1140,59 @@ seal_firstboot_remote_tools() {
     local root="$1"
     local sealed_any=0
 
-    # 1. Sunlogin: only offline-purge when /opt/firstboot/sunloginclient.deb is present for firstboot reinstall
-    if [[ -f "${root}/opt/firstboot/sunloginclient.deb" ]]; then
+    # 1. Sunlogin (Enterprise awesunhost / Personal sunloginclient / awesun):
+    #    only offline-purge when a Sunlogin firstboot deb is present for firstboot reinstall
+    local sl_firstboot_deb=""
+    local sl_cand
+    for sl_cand in awesunhost.deb sunloginclient.deb awesun.deb sunloginenterprise.deb; do
+        if [[ -f "${root}/opt/firstboot/${sl_cand}" ]]; then
+            sl_firstboot_deb="/opt/firstboot/${sl_cand}"
+            break
+        fi
+    done
+    if [[ -n "$sl_firstboot_deb" ]]; then
         sealed_any=1
-        offline_purge_dpkg_pkg "$root" "sunloginclient"
+        local sl_pkg
+        for sl_pkg in awesunhost sunloginclient awesun sunloginenterprise; do
+            offline_purge_dpkg_pkg "$root" "$sl_pkg"
+        done
         rm -rf "${root}/usr/local/sunlogin" \
+               "${root}/usr/local/awesunhost" \
+               "${root}/usr/local/awesun" \
+               "${root}/opt/apps/com.oray.sunlogin.client" \
+               "${root}/usr/bin/awesunhost" \
                "${root}/etc/orayconfig.conf" \
+               "${root}/etc/orayentconfig.conf" \
                "${root}/var/log/sunlogin" \
+               "${root}/var/log/awesunhost" \
+               "${root}/var/log/awesun" \
                "${root}/var/log/sunlogin_firstboot_install.log" \
+               "${root}/var/log/awesunhost_firstboot_install.log" \
                "${root}/etc/systemd/system/runsunloginclient.service" \
                "${root}/etc/systemd/system/multi-user.target.wants/runsunloginclient.service" \
                "${root}/etc/init/runsunloginclient.conf" \
+               "${root}/etc/systemd/system/runawesunhost.service" \
+               "${root}/etc/systemd/system/multi-user.target.wants/runawesunhost.service" \
+               "${root}/etc/init/runawesunhost.conf" \
+               "${root}/etc/systemd/system/runawesun.service" \
+               "${root}/etc/systemd/system/multi-user.target.wants/runawesun.service" \
+               "${root}/etc/init/runawesun.conf" \
                "${root}/etc/xdg/autostart/sunlogin.desktop" \
+               "${root}/etc/xdg/autostart/awesunhost.desktop" \
+               "${root}/etc/xdg/autostart/awesun.desktop" \
                "${root}/root/.sunlogin" \
-               "${root}/etc/sunlogin_firstboot_done" 2>/dev/null || true
+               "${root}/root/AweSun" \
+               "${root}/etc/sunlogin_firstboot_done" \
+               "${root}/etc/awesunhost_firstboot_done" 2>/dev/null || true
         for uh in "${root}"/home/*; do
             [[ -d "$uh" ]] || continue
-            rm -rf "${uh}/.sunlogin" "${uh}/.config/autostart/sunlogin.desktop" 2>/dev/null || true
+            rm -rf "${uh}/.sunlogin" \
+                   "${uh}/AweSun" \
+                   "${uh}/.config/autostart/sunlogin.desktop" \
+                   "${uh}/.config/autostart/awesunhost.desktop" \
+                   "${uh}/.config/autostart/awesun.desktop" 2>/dev/null || true
         done
-        echo "  [封板清理] 检测到 /opt/firstboot/sunloginclient.deb：已清理向日葵残留配置/日志/自启与标记（保留安装包与服务延迟补丁）"
+        echo "  [封板清理] 检测到 ${sl_firstboot_deb}：已离线清理向日葵（企业版/个人版）残留配置/日志/自启与标记（保留安装包与服务延迟补丁）"
     fi
 
     # 2. ToDesk: only offline-purge when /opt/firstboot/todesk.deb is present for firstboot reinstall
