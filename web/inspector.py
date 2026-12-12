@@ -24,7 +24,7 @@ def _default_sdk_user() -> str:
 
 
 def run_as_user(user: str, cmd: List[str], env_extra: Optional[Dict[str, str]] = None, cwd: Optional[str] = None, timeout: int = 30) -> subprocess.CompletedProcess:
-    """Run a command as target non-root user when server runs as root."""
+    """Run a command as target non-root user via direct setuid/setgid execve (zero su/PAM spam)."""
     cur_user = pwd.getpwuid(os.geteuid()).pw_name
     env = dict(os.environ)
     if env_extra:
@@ -41,21 +41,27 @@ def run_as_user(user: str, cmd: List[str], env_extra: Optional[Dict[str, str]] =
             timeout=timeout,
         )
 
-    parts = []
-    if cwd:
-        parts.append(f"cd {shlex.quote(cwd)}")
-    prefix = ""
-    if env_extra:
-        prefix = " ".join(f"{k}={shlex.quote(v)}" for k, v in env_extra.items()) + " "
-    cmd_line = prefix + " ".join(shlex.quote(a) for a in cmd)
-    parts.append(cmd_line)
-    full_shell = " && ".join(parts)
+    pw = pwd.getpwnam(user)
+    env["HOME"] = pw.pw_dir
+    env["USER"] = pw.pw_name
+    env["LOGNAME"] = pw.pw_name
+    if pw.pw_shell:
+        env["SHELL"] = pw.pw_shell
+
+    def _drop_privs() -> None:
+        os.initgroups(pw.pw_name, pw.pw_gid)
+        os.setgid(pw.pw_gid)
+        os.setuid(pw.pw_uid)
+
     return subprocess.run(
-        ["su", "-s", "/bin/bash", user, "-c", full_shell],
+        cmd,
+        cwd=cwd,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         timeout=timeout,
+        preexec_fn=_drop_privs,
     )
 
 
@@ -1775,26 +1781,28 @@ class Inspector:
         # --- Signal 3: ROOTFS /etc/rc.local (actual board insmod lines) ---
         rc_text = ""
         rc_source = ""
+        rc_authoritative = False
         if repo_dir and os.path.isfile(os.path.join(repo_dir, "overlay", "etc", "rc.local")):
             try:
                 rc_text = Path(repo_dir, "overlay", "etc", "rc.local").read_text(encoding="utf-8", errors="ignore")
                 rc_source = "数据仓 overlay/etc/rc.local"
+                rc_authoritative = True
             except OSError:
                 pass
 
         if not rc_text:
-            img_candidates: List[Tuple[str, str]] = []
+            img_candidates: List[Tuple[str, str, bool]] = []
             if base_info and base_info.get("file_exists") and not base_info.get("is_lfs_pointer"):
                 rp = base_info.get("resolved_path", "")
                 if rp.lower().endswith((".img", ".ext4")):
-                    img_candidates.append((rp, f"底座镜像 ({base_info.get('base_image', '')})"))
+                    img_candidates.append((rp, f"底座镜像 ({base_info.get('base_image', '')})", True))
             sdk_out = prof.get("SDK_ROOTFS_OUT", "") or (os.path.join(sdk_dir, "rockdev", "rootfs.ext4") if sdk_dir else "")
             if sdk_out and os.path.isfile(sdk_out) and sdk_out.lower().endswith((".img", ".ext4")):
-                img_candidates.append((sdk_out, "SDK rockdev/rootfs.ext4"))
+                img_candidates.append((sdk_out, "SDK 旧输出 rockdev/rootfs.ext4 (仅供参考)", False))
 
             debugfs_bin = shutil.which("debugfs") or ("/sbin/debugfs" if os.path.isfile("/sbin/debugfs") else "")
             if debugfs_bin:
-                for img_p, src_lbl in img_candidates:
+                for img_p, src_lbl, is_auth in img_candidates:
                     try:
                         p = subprocess.run(
                             [debugfs_bin, "-R", "cat /etc/rc.local", img_p],
@@ -1806,6 +1814,7 @@ class Inspector:
                         if p.returncode == 0 and p.stdout.strip():
                             rc_text = p.stdout
                             rc_source = f"{src_lbl} /etc/rc.local"
+                            rc_authoritative = is_auth
                             break
                     except Exception:
                         continue
@@ -1857,10 +1866,16 @@ class Inspector:
         if kernel_id and rc_id and kernel_id != rc_id:
             kp = self._preset_by_id(kernel_id)
             rp_obj = self._preset_by_id(rc_id)
-            mismatch_warning = (
-                f"Kernel 分支配置 ({kp['name'] if kp else kernel_id}) 与 {rc_source} 加载的驱动 "
-                f"({rp_obj['name'] if rp_obj else rc_id}) 不一致！请核对 Kernel 与 ROOTFS 分支是否配套。"
-            )
+            if rc_authoritative:
+                mismatch_warning = (
+                    f"Kernel 分支配置 ({kp['name'] if kp else kernel_id}) 与 {rc_source} 加载的驱动 "
+                    f"({rp_obj['name'] if rp_obj else rc_id}) 不一致！请核对 Kernel 与 ROOTFS 分支是否配套。"
+                )
+            elif not stale_build_warning:
+                stale_build_warning = (
+                    f"当前 Kernel 分支配置为「{kp['name'] if kp else kernel_id}」，"
+                    f"SDK 上次输出的 rockdev/rootfs.ext4 中加载的是「{rp_obj['name'] if rp_obj else rc_id}」（当前分支底座尚未本地展开，仅作参考）。"
+                )
 
         agree_sources: List[str] = []
         if dc_id and dc_id == rec_id:

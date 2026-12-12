@@ -13,6 +13,16 @@ rk_is_lfs_pointer() {
     [[ "$first_line" == "version https://git-lfs.github.com/spec/v1" ]]
 }
 
+_rk_lfs_run_as() {
+    local run_user="$1"
+    local cmd_str="$2"
+    if [[ -n "$run_user" && "$(id -un)" != "$run_user" && $EUID -eq 0 ]] && id "$run_user" >/dev/null 2>&1; then
+        su -s /bin/bash "$run_user" -c "$cmd_str"
+    else
+        bash -c "$cmd_str"
+    fi
+}
+
 # Materialize a single Git LFS pointer file on demand (without smudging unrelated files).
 # Usage: rk_ensure_lfs_file <repo_dir> <abs_file_path> [sdk_user]
 rk_ensure_lfs_file() {
@@ -52,22 +62,13 @@ rk_ensure_lfs_file() {
     cmd_checkout="git -C ${esc_repo} lfs checkout -- ${esc_rel}"
     cmd_pull="${ask_pfx}git -C ${esc_repo} lfs pull -I ${esc_rel}"
 
-    _rk_lfs_run() {
-        local c="$1"
-        if [[ -n "$run_user" && "$(id -un)" != "$run_user" && $EUID -eq 0 ]] && id "$run_user" >/dev/null 2>&1; then
-            su -s /bin/bash "$run_user" -c "$c"
-        else
-            bash -c "$c"
-        fi
-    }
-
     # 1) Try local LFS cache first (instant, offline, no credentials needed)
-    _rk_lfs_run "$cmd_checkout" >/dev/null 2>&1 || true
+    _rk_lfs_run_as "$run_user" "$cmd_checkout" >/dev/null 2>&1 || true
 
     # 2) If still a pointer, fetch & checkout from remote origin
     if rk_is_lfs_pointer "$file_path"; then
         echo "  本地 LFS 缓存未命中，正在从远端拉取: ${rel_path} ..."
-        _rk_lfs_run "$cmd_pull" || {
+        _rk_lfs_run_as "$run_user" "$cmd_pull" || {
             echo "错误: 按需拉取 Git LFS 文件失败 (${rel_path})。若远端需要认证，请在 Web 端填写 Git 凭据或先在仓库手动执行 git lfs pull -I \"${rel_path}\"。" >&2
             return 1
         }

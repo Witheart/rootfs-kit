@@ -173,6 +173,8 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 prepare_source() {
     local input="$1"
@@ -197,7 +199,7 @@ prepare_source() {
             echo "正在解压 ${input} ..." >&2
             7z x -y "-o${ext_dir}" "$input" >/dev/null
             local inner_img
-            inner_img="$(find "$ext_dir" -maxdepth 3 -type f \( -name '*.img' -o -name '*.ext4' \) | head -n 1)"
+            inner_img="$(find "$ext_dir" -maxdepth 3 -type f \( -name '*.img' -o -name '*.ext4' \) | awk 'NR==1{print}')"
             if [[ -z "$inner_img" ]]; then
                 echo "错误: 压缩包 ${input} 中未找到 .img 或 .ext4 文件" >&2
                 exit 1

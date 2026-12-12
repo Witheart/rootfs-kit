@@ -341,15 +341,6 @@ class RequestHandler(BaseHTTPRequestHandler):
                 })
                 return
 
-            if path == "/api/fs/mkdir":
-                body = self._read_json()
-                parent_p = str(body.get("parent") or "")
-                dname = str(body.get("name") or "")
-                res = self.ctx.inspector.create_fs_directory(parent_p, dname)
-                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "fs.mkdir", {"path": res["path"]})
-                self._send_json(201, res)
-                return
-
             if path == "/api/profiles":
                 self._send_json(200, {"profiles": self.ctx.inspector.list_profiles(user=user)})
                 return
@@ -464,21 +455,6 @@ class RequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/configs":
                 self._send_json(200, {"configs": self.ctx.inspector.list_editable_configs(user=user)})
-                return
-
-            m = re.match(r"^/api/profiles/([^/]+)$", path)
-            if m:
-                pid = urllib.parse.unquote(m.group(1))
-                body = self._read_json()
-                res = self.ctx.inspector.update_profile(pid, body, user=user)
-                self.ctx.audit.log(
-                    user["username"],
-                    user["role"],
-                    self._client_ip(),
-                    "profile.update",
-                    {"profile": pid, "visibility": res["profile"]["visibility"], "backup": res.get("backup_path", "")},
-                )
-                self._send_json(200, res)
                 return
 
             if path == "/api/configs/file":

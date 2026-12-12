@@ -40,6 +40,8 @@ cleanup() {
     rm -rf "$WORKDIR"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 TARGET_DIR=""
 case "$INPUT" in
@@ -52,7 +54,7 @@ case "$INPUT" in
         command -v 7z >/dev/null 2>&1 || { echo "错误: 需要安装 p7zip-full (7z)" >&2; exit 1; }
         mkdir -p "$EXT" "$MNT"
         7z x -y "-o${EXT}" "$INPUT" >/dev/null
-        INNER_IMG="$(find "$EXT" -maxdepth 3 -type f \( -name '*.img' -o -name '*.ext4' \) | head -n 1)"
+        INNER_IMG="$(find "$EXT" -maxdepth 3 -type f \( -name '*.img' -o -name '*.ext4' \) | awk 'NR==1{print}')"
         [[ -n "$INNER_IMG" ]] || { echo "错误: 压缩包中未找到 .img/.ext4 文件" >&2; exit 1; }
         mount -o loop,ro "$INNER_IMG" "$MNT"
         TARGET_DIR="$MNT"

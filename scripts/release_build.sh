@@ -671,7 +671,9 @@ ensure_overlay_lfs_rules() {
     else
         ui_ok "Git LFS 校验通过: overlay 内所有 >=${thresh}MB 文件均已命中 LFS 规则"
     fi
-    chown "${SDK_USER}:${SDK_USER}" "$attr_file" 2>/dev/null || true
+    local sdk_grp_attr
+    sdk_grp_attr="$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")"
+    chown "${SDK_USER}:${sdk_grp_attr}" "$attr_file" 2>/dev/null || true
 }
 
 declare -a RK_TIMING_LABELS=()
@@ -835,6 +837,8 @@ inspect_environment() {
         fi
         local dry_ssh_dir
         dry_ssh_dir="$(mktemp -d /tmp/rk_dryssh.XXXXXX)"
+        DRY_SSH_DIR="$dry_ssh_dir"
+        trap 'rm -rf "${DRY_SSH_DIR:-}" 2>/dev/null || true' EXIT TERM INT
         if rk_ssh_open "$BOARD_HOST" "$dry_ssh_dir" "$BOARD_SSH_OPTS" 1 "$BOARD_PASS_FILE"; then
             rk_ssh_exec "hostname; uname -a; grep -E '^(PRETTY_NAME|VERSION_ID)=' /etc/os-release 2>/dev/null || true" || true
             rk_ssh_close
@@ -843,6 +847,7 @@ inspect_environment() {
             echo "  警告: 无法连接板端 $BOARD_HOST" >&2
         fi
         rm -rf "$dry_ssh_dir"
+        DRY_SSH_DIR=""
     fi
 }
 
@@ -927,6 +932,8 @@ cleanup() {
     rk_release_all_locks
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 # Acquire kernel flock locks BEFORE touching SDK, board, or Git data repo
 if [[ -n "$SDK_DIR" ]]; then
@@ -977,7 +984,7 @@ prepare_source() {
             echo "正在解压 ${input} ..." >&2
             7z x -y "-o${ext_dir}" "$input" >/dev/null
             local inner_img
-            inner_img="$(find "$ext_dir" -maxdepth 3 -type f \( -name '*.img' -o -name '*.ext4' \) | head -n 1)"
+            inner_img="$(find "$ext_dir" -maxdepth 3 -type f \( -name '*.img' -o -name '*.ext4' \) | awk 'NR==1{print}')"
             [[ -n "$inner_img" ]] || { echo "错误: 压缩包 ${input} 中未找到 .img/.ext4" >&2; exit 1; }
             mount -o loop,ro "$inner_img" "$mnt"
             echo "$mnt"
@@ -1352,7 +1359,7 @@ backup_existing_artifacts() {
         copied=1
     fi
     if [[ $copied -eq 1 ]]; then
-        chown -R "${SDK_USER}:${SDK_USER}" "$bdir" 2>/dev/null || true
+        chown -R "${SDK_USER}:$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")" "$bdir" 2>/dev/null || true
         echo "现网镜像已安全备份至: $bdir"
     fi
 }
@@ -1435,8 +1442,10 @@ archive_release_artifacts() {
     fi
 
     ln -sfn "$RUN_STAMP" "${profile_rel_dir}/latest"
-    chown -R "${SDK_USER}:${SDK_USER}" "$arch_dir" 2>/dev/null || true
-    chown -h "${SDK_USER}:${SDK_USER}" "${profile_rel_dir}/latest" 2>/dev/null || true
+    local sdk_grp
+    sdk_grp="$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")"
+    chown -R "${SDK_USER}:${sdk_grp}" "$arch_dir" 2>/dev/null || true
+    chown -h "${SDK_USER}:${sdk_grp}" "${profile_rel_dir}/latest" 2>/dev/null || true
     LAST_ARCH_DIR="$arch_dir"
     ui_ok "已完成发布归档: ${arch_dir} (最新指针: ${profile_rel_dir}/latest)"
     if [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then
@@ -1555,7 +1564,7 @@ else
         }
         GIT_REF_WORKTREE="${WORK_RUN}/git_ref_wt"
         mkdir -p "$(dirname "$GIT_REF_WORKTREE")"
-        chown "${SDK_USER}:${SDK_USER}" "$WORK_RUN" 2>/dev/null || true
+        chown "${SDK_USER}:$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")" "$WORK_RUN" 2>/dev/null || true
         echo "[Step 2] 正在创建临时只读工作树检出历史版本 ${GIT_REF} (不改动原数据仓工作区)..."
         run_as_sdk_user "GIT_LFS_SKIP_SMUDGE=1 git -C '$REPO_DIR' worktree add --detach '$GIT_REF_WORKTREE' '$GIT_REF'"
         if command -v git-lfs >/dev/null 2>&1 && [[ -d "${GIT_REF_WORKTREE}/overlay" ]]; then
@@ -1627,7 +1636,7 @@ if [[ $FROM_GIT -eq 0 && $NO_EXTRACT -eq 0 ]]; then
         EXTRACT_ARGS+=(-b "$BASE_INPUT")
     fi
     SDK_USER="$SDK_USER" bash "${SCRIPT_DIR}/extract_diff.sh" "${EXTRACT_ARGS[@]}" "$STAGE_DIR"
-    chown -R "${SDK_USER}:${SDK_USER}" "${REPO_DIR}/overlay" "${REPO_DIR}/meta" 2>/dev/null || true
+    chown -R "${SDK_USER}:$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")" "${REPO_DIR}/overlay" "${REPO_DIR}/meta" 2>/dev/null || true
     ensure_overlay_lfs_rules
     if [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then
         DIFF_ST_OUT="$(run_as_sdk_user "git -C '$REPO_DIR' status --porcelain -- .gitattributes overlay meta 2>/dev/null || true")"
@@ -1677,7 +1686,7 @@ bash "${SCRIPT_DIR}/pack_rootfs.sh" "${PACK_ARGS[@]}"
 
 mkdir -p "$(dirname "$TARGET_ROOTFS_OUT")"
 mv -f "$PACK_TMP" "$TARGET_ROOTFS_OUT"
-chown "${SDK_USER}:${SDK_USER}" "$TARGET_ROOTFS_OUT" 2>/dev/null || true
+chown "${SDK_USER}:$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")" "$TARGET_ROOTFS_OUT" 2>/dev/null || true
 ui_ok "已输出 rootfs 镜像: $TARGET_ROOTFS_OUT (实际大小: $(du -h --apparent-size "$TARGET_ROOTFS_OUT" | awk '{print $1}'), $(stat -c '%s' "$TARGET_ROOTFS_OUT") B)"
 rk_timer_end
 
@@ -1695,7 +1704,7 @@ if [[ "$COMPRESS_MODE" != "none" ]]; then
         ARCH_OUT="${RELEASE_OUT_DIR}/${PROFILE_SAFE}_${BRANCH_SAFE}_${RUN_STAMP}.ext4.zst"
         zstd -T0 -19 -f "$TARGET_ROOTFS_OUT" -o "$ARCH_OUT"
     fi
-    chown "${SDK_USER}:${SDK_USER}" "$ARCH_OUT" 2>/dev/null || true
+    chown "${SDK_USER}:$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")" "$ARCH_OUT" 2>/dev/null || true
     ui_ok "已归档压缩包: $ARCH_OUT"
     rk_timer_end
 fi
@@ -1789,9 +1798,10 @@ ui_ok "全流程完成！完整日志: ${BUILD_LOG_PATH}"
 
 # Sync clean (ANSI-stripped) build.log into release archive directory if archived
 sleep 0.1
-chown "${SDK_USER}:${SDK_USER}" "$BUILD_LOG_PATH" 2>/dev/null || true
+SDK_GROUP_FINAL="$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")"
+chown "${SDK_USER}:${SDK_GROUP_FINAL}" "$BUILD_LOG_PATH" 2>/dev/null || true
 if [[ -n "$LAST_ARCH_DIR" && -d "$LAST_ARCH_DIR" ]]; then
     sed 's/\x1b\[[0-9;]*m//g' "$BUILD_LOG_PATH" > "${LAST_ARCH_DIR}/build.log" 2>/dev/null || cp -f "$BUILD_LOG_PATH" "${LAST_ARCH_DIR}/build.log"
-    chown "${SDK_USER}:${SDK_USER}" "${LAST_ARCH_DIR}/build.log" 2>/dev/null || true
+    chown "${SDK_USER}:${SDK_GROUP_FINAL}" "${LAST_ARCH_DIR}/build.log" 2>/dev/null || true
     ui_info "归档日志已保存: ${LAST_ARCH_DIR}/build.log"
 fi

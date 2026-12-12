@@ -194,6 +194,8 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 
 rk_emit_stage "base_init_check"
 echo "============================================================"
@@ -283,7 +285,7 @@ rk_acquire_lock "repo" "$REPO_DIR" "$PROFILE_NAME_VAL" "" "$REPO_DIR" "init_base
 DIRTY_LINES="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") status --porcelain")"
 if [[ -n "$DIRTY_LINES" ]]; then
     echo "错误: 数据仓工作区存在未提交改动，已中止建立底座（请先清理或提交工作区）：" >&2
-    printf '%s\n' "$DIRTY_LINES" | head -n 20 >&2
+    printf '%s\n' "$DIRTY_LINES" | awk 'NR<=20' >&2
     exit 1
 fi
 
@@ -398,7 +400,7 @@ case "$SRC_BASE" in
         echo "  正在解压 7z 归档: ${SRC_BASE} ..."
         7z x -y "-o${EXT_DIR}" "$SRC_MATERIALIZED"
         # Pick the largest .img or .ext4 file inside the archive
-        EXTRACTED_IMG="$(find "$EXT_DIR" -maxdepth 4 -type f \( -iname '*.img' -o -iname '*.ext4' \) -printf '%s\t%p\n' | sort -nr | head -n 1 | cut -f2-)"
+        EXTRACTED_IMG="$(find "$EXT_DIR" -maxdepth 4 -type f \( -iname '*.img' -o -iname '*.ext4' \) -printf '%s\t%p\n' | sort -nr | awk -F'\t' 'NR==1{print $2}')"
         [[ -n "$EXTRACTED_IMG" ]] || { echo "错误: 压缩包 ${SRC_BASE} 中未找到 .img / .ext4 根文件系统镜像" >&2; exit 1; }
         INNER_NAME="$(basename "$EXTRACTED_IMG")"
         # Normalize generic names like rootfs.img -> <branch>_<short_sha>_rootfs.img
@@ -567,7 +569,7 @@ run_as_sdk_user "git -C $(esc_q "$REPO_DIR") add -- $(esc_q "$BASE_REL_PATH")"
 
 # CRITICAL SAFETY CHECK: verify the index blob is an LFS pointer (<1KB), NOT a raw multi-GB blob!
 STAGED_SIZE="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -s $(esc_q ":${BASE_REL_PATH}")")"
-STAGED_HEAD="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -p $(esc_q ":${BASE_REL_PATH}") | head -n 1")"
+STAGED_HEAD="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -p $(esc_q ":${BASE_REL_PATH}") | awk 'NR==1{print}'")"
 if [[ "$STAGED_SIZE" -gt 1024 || "$STAGED_HEAD" != "version https://git-lfs.github.com/spec/v1" ]]; then
     echo "错误: 暂存区中的 ${BASE_REL_PATH} 不是有效的 Git LFS 指针 (size=${STAGED_SIZE})！正在回滚暂存区以保护仓库！" >&2
     run_as_sdk_user "git -C $(esc_q "$REPO_DIR") reset --mixed HEAD >/dev/null 2>&1 || true"

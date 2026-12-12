@@ -31,6 +31,32 @@
       .replace(/'/g, '&#39;');
   }
 
+  function escJsAttr(str) {
+    const jsSafe = String(str == null ? '' : str)
+      .replace(/\\/g, '\\\\')
+      .replace(/'/g, "\\'")
+      .replace(/\r/g, '\\r')
+      .replace(/\n/g, '\\n');
+    return escHtml(jsSafe);
+  }
+
+  async function withBusyButton(btnEl, busyText, fn) {
+    if (!btnEl) return await fn();
+    if (btnEl.dataset.rkBusy === '1') return;
+    const origText = btnEl.textContent;
+    const wasDisabled = btnEl.disabled;
+    btnEl.dataset.rkBusy = '1';
+    btnEl.disabled = true;
+    if (busyText) btnEl.textContent = busyText;
+    try {
+      return await fn();
+    } finally {
+      delete btnEl.dataset.rkBusy;
+      btnEl.textContent = origText;
+      btnEl.disabled = wasDisabled;
+    }
+  }
+
   function formatBytes(bytes) {
     const n = Number(bytes || 0);
     if (n < 1024) return `${n} B`;
@@ -332,7 +358,7 @@
       $('dash-running-count').textContent = String(activeJobs.length);
       $('dash-running-jobs').innerHTML = activeJobs.length
         ? activeJobs.map((j) => `
-          <div class="job-row" onclick="window._openJob('${escHtml(j.id)}')">
+          <div class="job-row" onclick="window._openJob('${escJsAttr(j.id)}')">
             <div class="job-row-top">
               <strong>${escHtml(j.profile_name)}</strong>
               ${statusBadgeHtml(j.status)}
@@ -362,7 +388,7 @@
           const isPriv = p.visibility === 'private';
           const sharedOthers = (p.repo_shared_others || []).length;
           return `
-            <div class="profile-tile" onclick="window._selectProfileForWizard('${escHtml(p.id)}')">
+            <div class="profile-tile" onclick="window._selectProfileForWizard('${escJsAttr(p.id)}')">
               <div class="profile-tile-head">
                 <div class="profile-tile-title">${escHtml(p.PROFILE_NAME)}</div>
                 <div class="inline-action" style="gap:4px">
@@ -378,8 +404,8 @@
               ${sharedOthers ? `<div class="mt-4"><span class="badge badge-warn">⚠ 根文件仓库同时被 ${sharedOthers} 个其他账号/配置引用</span></div>` : ''}
               ${p.can_edit ? `
                 <div class="profile-tile-actions">
-                  <button type="button" class="btn btn-secondary btn-xs" onclick="event.stopPropagation();window._editProfileGui('${escHtml(p.id)}')">GUI 编辑</button>
-                  <button type="button" class="btn btn-danger btn-xs" onclick="event.stopPropagation();window._deleteProfile('${escHtml(p.id)}','${escHtml(p.PROFILE_NAME)}')">删除</button>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="event.stopPropagation();window._editProfileGui('${escJsAttr(p.id)}')">GUI 编辑</button>
+                  <button type="button" class="btn btn-danger btn-xs" onclick="event.stopPropagation();window._deleteProfile('${escJsAttr(p.id)}','${escJsAttr(p.PROFILE_NAME)}')">删除</button>
                 </div>` : ''}
             </div>`;
         }).join('')
@@ -392,7 +418,7 @@
             <thead><tr><th>任务ID</th><th>Profile</th><th>模式</th><th>操作人</th><th>状态</th><th>版本说明</th><th>时间</th></tr></thead>
             <tbody>
               ${rj.map((j) => `
-                <tr style="cursor:pointer" onclick="window._openJob('${escHtml(j.id)}')">
+                <tr style="cursor:pointer" onclick="window._openJob('${escJsAttr(j.id)}')">
                   <td class="mono small">${escHtml(j.id)}</td>
                   <td><strong>${escHtml(j.profile_name)}</strong></td>
                   <td class="small">${escHtml(formatJobMode(j.mode))}${j.dry_run ? ' (预检)' : ''}</td>
@@ -1195,8 +1221,8 @@
       showToast(err.message, 'err');
     }
   }
-  $('btn-checkout-kernel').addEventListener('click', () => doCheckout('kernel'));
-  $('btn-checkout-repo').addEventListener('click', () => doCheckout('repo'));
+  $('btn-checkout-kernel').addEventListener('click', () => withBusyButton($('btn-checkout-kernel'), '切换中...', () => doCheckout('kernel')));
+  $('btn-checkout-repo').addEventListener('click', () => withBusyButton($('btn-checkout-repo'), '切换中...', () => doCheckout('repo')));
 
   async function doGitFetch(kind) {
     const pid = $('wiz-profile').value;
@@ -1228,8 +1254,8 @@
       }
     }
   }
-  $('btn-fetch-kernel').addEventListener('click', () => doGitFetch('kernel'));
-  $('btn-fetch-repo').addEventListener('click', () => doGitFetch('repo'));
+  $('btn-fetch-kernel').addEventListener('click', () => withBusyButton($('btn-fetch-kernel'), '拉取中...', () => doGitFetch('kernel')));
+  $('btn-fetch-repo').addEventListener('click', () => withBusyButton($('btn-fetch-repo'), '拉取中...', () => doGitFetch('repo')));
 
   async function doGitPush(kind) {
     const pid = $('wiz-profile').value;
@@ -1263,8 +1289,8 @@
       }
     }
   }
-  $('btn-push-kernel').addEventListener('click', () => doGitPush('kernel'));
-  $('btn-push-repo').addEventListener('click', () => doGitPush('repo'));
+  $('btn-push-kernel').addEventListener('click', () => withBusyButton($('btn-push-kernel'), '推送中...', () => doGitPush('kernel')));
+  $('btn-push-repo').addEventListener('click', () => withBusyButton($('btn-push-repo'), '推送中...', () => doGitPush('repo')));
 
   function openDirtyModal(kind) {
     if (!state.currentProfileDetail) return;
@@ -1662,7 +1688,7 @@
     }
   }
 
-  $('btn-pull-base-lfs').addEventListener('click', async () => {
+  $('btn-pull-base-lfs').addEventListener('click', () => withBusyButton($('btn-pull-base-lfs'), '拉取 LFS 中...', async () => {
     const pid = $('wiz-profile').value;
     if (!pid) return;
     showToast('正在按需拉取当前分支底座 Git LFS 真实文件...');
@@ -1688,7 +1714,7 @@
         }
       }
     }
-  });
+  }));
 
   const bmState = {
     profileId: '',
@@ -2037,13 +2063,13 @@
     bmRenderBranchList();
   });
 
-  $('bm-fetch-btn').addEventListener('click', async () => {
+  $('bm-fetch-btn').addEventListener('click', () => withBusyButton($('bm-fetch-btn'), '拉取中...', async () => {
     if (!bmState.profileId) return;
     await doGitFetch('repo');
     await openBaseManagerModal();
-  });
+  }));
 
-  $('bm-lfs-prune-btn').addEventListener('click', async () => {
+  $('bm-lfs-prune-btn').addEventListener('click', () => withBusyButton($('bm-lfs-prune-btn'), '清理中...', async () => {
     if (!bmState.profileId) return;
     if (!confirm('确定执行 git lfs prune 清理旧缓存吗？\n（仅清理已推送到远端且不再被当前 HEAD 引用的旧 LFS 缓存对象，安全无损）')) return;
     try {
@@ -2053,7 +2079,7 @@
     } catch (err) {
       showToast(err.message, 'err');
     }
-  });
+  }));
 
   document.querySelectorAll('.bm-src-tab').forEach((tab) => {
     tab.addEventListener('click', () => bmSetSourceMode(tab.dataset.srcmode));
@@ -2542,7 +2568,7 @@
             </div>
             <div class="inline-action" style="gap:8px">
               <span class="small mono muted">总计 ${formatBytes(a.total_bytes)}</span>
-              ${a.can_delete ? `<button type="button" class="btn btn-danger btn-xs" onclick="window._deleteArchive('${escHtml(a.profile_safe)}','${escHtml(a.release)}','${escHtml(formatBytes(a.total_bytes))}')">删除归档</button>` : ''}
+              ${a.can_delete ? `<button type="button" class="btn btn-danger btn-xs" onclick="window._deleteArchive('${escJsAttr(a.profile_safe)}','${escJsAttr(a.release)}','${escJsAttr(formatBytes(a.total_bytes))}')">删除归档</button>` : ''}
             </div>
           </div>
           <div class="archive-files">
@@ -2557,7 +2583,7 @@
                     ${f.sha256 ? `<div class="small mono muted">SHA256: ${escHtml(f.sha256)}</div>` : ''}
                   </div>
                   <div class="header-actions">
-                    ${f.sha256 ? `<button class="btn btn-ghost btn-xs" onclick="window._copyText('${escHtml(f.sha256)}','已复制 SHA-256')">复制 SHA256</button>` : ''}
+                    ${f.sha256 ? `<button class="btn btn-ghost btn-xs" onclick="window._copyText('${escJsAttr(f.sha256)}','已复制 SHA-256')">复制 SHA256</button>` : ''}
                     <a class="btn btn-primary btn-xs" href="${dlUrl}" download="${escHtml(f.name)}">下载文件</a>
                   </div>
                 </div>`;
@@ -2716,8 +2742,8 @@
                 <td class="small mono">${u.git_name || u.git_email ? escHtml(`${u.git_name} <${u.git_email}>`) : '<span class="muted">未绑定</span>'}</td>
                 <td>${u.must_change_password ? '<span class="badge badge-warn">首次登录需改密</span>' : '<span class="badge badge-success">正常</span>'}</td>
                 <td>
-                  <button class="btn btn-ghost btn-xs" onclick="window._editUser('${escHtml(u.username)}')">编辑</button>
-                  ${u.username !== state.user.username ? `<button class="btn btn-danger btn-xs" onclick="window._delUser('${escHtml(u.username)}')">删除</button>` : ''}
+                  <button class="btn btn-ghost btn-xs" onclick="window._editUser('${escJsAttr(u.username)}')">编辑</button>
+                  ${u.username !== state.user.username ? `<button class="btn btn-danger btn-xs" onclick="window._delUser('${escJsAttr(u.username)}')">删除</button>` : ''}
                 </td>
               </tr>`).join('')}
           </tbody>
