@@ -895,13 +895,15 @@
     selectEl.disabled = false;
     const opts = [];
     for (const b of gitInfo.local_branches || []) {
-      const label = `${b.is_current ? '★ ' : ''}${b.name} (${b.tag}) @ ${b.commit}`;
+      const dt = b.date ? ` · ${b.date}` : '';
+      const label = `${b.is_current ? '★ ' : ''}${b.name}${dt} (${b.tag})`;
       opts.push(`<option value="${escHtml(b.name)}" ${b.is_current ? 'selected' : ''}>${escHtml(label)}</option>`);
     }
     if ((gitInfo.remote_only_branches || []).length) {
-      opts.push('<option disabled>── 远端独占分支 (检出将创建本地跟踪分支) ──</option>');
+      opts.push('<option disabled>── 远端分支（按最新提交时间倒序）──</option>');
       for (const r of gitInfo.remote_only_branches) {
-        opts.push(`<option value="${escHtml(r.ref)}">${escHtml(r.ref)} @ ${escHtml(r.commit)}</option>`);
+        const dt = r.date ? ` · ${r.date}` : '';
+        opts.push(`<option value="${escHtml(r.ref)}">${escHtml(r.ref)}${escHtml(dt)} @ ${escHtml(r.commit)}</option>`);
       }
     }
     selectEl.innerHTML = opts.join('');
@@ -1343,10 +1345,12 @@
     const sel = $('gb-base-ref');
     const opts = [`<option value="">当前分支 HEAD (${escHtml((gi && gi.branch) || 'HEAD')})</option>`];
     for (const b of (gi && gi.local_branches) || []) {
-      opts.push(`<option value="${escHtml(b.name)}">本地: ${escHtml(b.name)} @ ${escHtml(b.commit)}</option>`);
+      const dt = b.date ? ` · ${b.date}` : '';
+      opts.push(`<option value="${escHtml(b.name)}">本地: ${escHtml(b.name)}${escHtml(dt)} @ ${escHtml(b.commit)}</option>`);
     }
     for (const r of (gi && gi.remote_only_branches) || []) {
-      opts.push(`<option value="${escHtml(r.ref)}">远端: ${escHtml(r.ref)} @ ${escHtml(r.commit)}</option>`);
+      const dt = r.date ? ` · ${r.date}` : '';
+      opts.push(`<option value="${escHtml(r.ref)}">远端: ${escHtml(r.ref)}${escHtml(dt)} @ ${escHtml(r.commit)}</option>`);
     }
     sel.innerHTML = opts.join('');
     $('gb-new-name').value = '';

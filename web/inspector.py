@@ -444,39 +444,53 @@ def inspect_git_repo(repo_dir: str, user: str) -> Dict[str, Any]:
     if p_url.returncode == 0:
         info["origin_url"] = p_url.stdout.strip()
 
-    # Collect remote refs (refs/remotes/origin/*)
-    remote_map: Dict[str, Tuple[str, str]] = {}
+    # Collect remote refs (refs/remotes/origin/*) sorted by latest committerdate desc
+    remote_map: Dict[str, Tuple[str, str, str, int]] = {}
     p_rem = run_as_user(
         user,
-        ["git", "-C", repo_dir, "for-each-ref", "--format=%(refname:short)%09%(objectname:short)%09%(subject)", "refs/remotes/origin"],
+        [
+            "git", "-C", repo_dir, "for-each-ref", "--sort=-committerdate",
+            "--format=%(refname:short)%09%(objectname:short)%09%(committerdate:short)%09%(committerdate:unix)%09%(subject)",
+            "refs/remotes/origin",
+        ],
         timeout=15,
     )
     if p_rem.returncode == 0:
         for ln in p_rem.stdout.splitlines():
-            parts = ln.split("\t", 2)
+            parts = ln.split("\t", 4)
             if not parts or not parts[0]:
                 continue
             ref = parts[0]
             if ref in ("origin", "origin/HEAD"):
                 continue
-            remote_map[ref] = (parts[1] if len(parts) > 1 else "", parts[2] if len(parts) > 2 else "")
+            sha = parts[1] if len(parts) > 1 else ""
+            dt = parts[2] if len(parts) > 2 else ""
+            ts = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else 0
+            subj = parts[4] if len(parts) > 4 else ""
+            remote_map[ref] = (sha, dt, subj, ts)
 
-    # Collect local branches
+    # Collect local branches sorted by latest committerdate desc (current branch pinned first)
     local_set = set()
     p_loc = run_as_user(
         user,
-        ["git", "-C", repo_dir, "for-each-ref", "--format=%(refname:short)%09%(upstream:short)%09%(objectname:short)%09%(subject)", "refs/heads"],
+        [
+            "git", "-C", repo_dir, "for-each-ref", "--sort=-committerdate",
+            "--format=%(refname:short)%09%(upstream:short)%09%(objectname:short)%09%(committerdate:short)%09%(committerdate:unix)%09%(subject)",
+            "refs/heads",
+        ],
         timeout=15,
     )
     if p_loc.returncode == 0:
         for ln in p_loc.stdout.splitlines():
-            parts = ln.split("\t", 3)
+            parts = ln.split("\t", 5)
             if not parts or not parts[0]:
                 continue
             b = parts[0]
             up = parts[1] if len(parts) > 1 else ""
             sha = parts[2] if len(parts) > 2 else ""
-            subj = parts[3] if len(parts) > 3 else ""
+            dt = parts[3] if len(parts) > 3 else ""
+            ts = int(parts[4]) if len(parts) > 4 and parts[4].isdigit() else 0
+            subj = parts[5] if len(parts) > 5 else ""
             local_set.add(b)
             origin_ref = f"origin/{b}"
             has_origin = origin_ref in remote_map
@@ -494,20 +508,29 @@ def inspect_git_repo(repo_dir: str, user: str) -> Dict[str, Any]:
                 "origin_ref": origin_ref if has_origin else "",
                 "tag": tag,
                 "commit": sha,
+                "date": dt,
+                "committer_ts": ts,
                 "subject": subj,
             })
 
-    for ref, (sha, subj) in sorted(remote_map.items()):
+    info["local_branches"].sort(key=lambda x: (0 if x["is_current"] else 1, -x["committer_ts"]))
+
+    remote_only_list: List[Dict[str, Any]] = []
+    for ref, (sha, dt, subj, ts) in remote_map.items():
         short_name = ref[len("origin/"):] if ref.startswith("origin/") else ref
         if short_name in local_set:
             continue
-        info["remote_only_branches"].append({
+        remote_only_list.append({
             "ref": ref,
             "local_name": short_name,
             "commit": sha,
+            "date": dt,
+            "committer_ts": ts,
             "subject": subj,
             "tag": "远端独占 (检出将创建本地跟踪分支)",
         })
+    remote_only_list.sort(key=lambda x: -x["committer_ts"])
+    info["remote_only_branches"] = remote_only_list
 
     return info
 
