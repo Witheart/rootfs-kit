@@ -18,7 +18,8 @@ source "${SCRIPT_DIR}/lib_lock.sh"
 
 PROFILE_FILE=""
 REPO_DIR=""
-SDK_USER="${SUDO_USER:-$(id -un)}"
+CLI_SDK_USER=""
+SDK_USER=""
 TARGET_BRANCH=""
 COMMIT_SHA=""
 SOURCE_FILE=""
@@ -66,7 +67,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         -p|--profile) PROFILE_FILE="$2"; shift 2 ;;
         -r|--repo) REPO_DIR="$2"; shift 2 ;;
-        --sdk-user) SDK_USER="$2"; shift 2 ;;
+        --sdk-user) CLI_SDK_USER="$2"; shift 2 ;;
         --branch) TARGET_BRANCH="$2"; shift 2 ;;
         --commit) COMMIT_SHA="$2"; shift 2 ;;
         --source-file) SOURCE_FILE="$2"; shift 2 ;;
@@ -116,10 +117,28 @@ if [[ -n "$PROFILE_FILE" ]]; then
     # shellcheck disable=SC1090
     source "$PROFILE_FILE"
     [[ -z "$REPO_DIR" && -n "${ROOTFS_REPO:-}" ]] && REPO_DIR="$ROOTFS_REPO"
-    [[ -n "${SDK_USER:-}" ]] && SDK_USER="$SDK_USER"
     PROFILE_NAME_VAL="${PROFILE_NAME:-$(basename "$PROFILE_FILE" .local.conf)}"
     PROFILE_KEY_VAL="${PROFILE_ARCHIVE_KEY:-$PROFILE_NAME_VAL}"
 fi
+
+if [[ -n "$CLI_SDK_USER" ]]; then
+    SDK_USER="$CLI_SDK_USER"
+fi
+if [[ -z "${SDK_USER:-}" ]]; then
+    SDK_USER="${ROOTFS_KIT_DEFAULT_SDK_USER:-${SUDO_USER:-}}"
+fi
+if [[ -z "${SDK_USER:-}" ]]; then
+    for _probe_dir in "$REPO_DIR" "$TOOL_DIR"; do
+        if [[ -n "$_probe_dir" && -e "$_probe_dir" ]]; then
+            _owner="$(stat -c '%U' "$_probe_dir" 2>/dev/null || true)"
+            if [[ -n "$_owner" && "$_owner" != "root" && "$_owner" != "UNKNOWN" ]] && id "$_owner" >/dev/null 2>&1; then
+                SDK_USER="$_owner"
+                break
+            fi
+        fi
+    done
+fi
+SDK_USER="${SDK_USER:-$(id -un)}"
 
 [[ -n "$REPO_DIR" && -d "$REPO_DIR" ]] || { echo "错误: ROOTFS 数据仓目录不存在: ${REPO_DIR:-<空>}" >&2; exit 1; }
 REPO_DIR="$(cd "$REPO_DIR" && pwd)"

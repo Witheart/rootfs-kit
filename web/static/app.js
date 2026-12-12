@@ -26,6 +26,19 @@
 
   const $ = (id) => document.getElementById(id);
 
+  function applyTheme(theme) {
+    const t = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', t);
+    try { localStorage.setItem('rk_theme', t); } catch (_) {}
+    const btn = $('btn-toggle-theme');
+    if (btn) btn.textContent = t === 'light' ? '切换柔暗主题' : '切换浅色主题';
+  }
+  try {
+    applyTheme(localStorage.getItem('rk_theme') || 'dark');
+  } catch (_) {
+    applyTheme('dark');
+  }
+
   function escHtml(str) {
     return String(str == null ? '' : str)
       .replace(/&/g, '&amp;')
@@ -260,6 +273,12 @@
     state.user = null;
     $('chpw-modal').classList.add('hidden');
     showLogin(`构建机: ${state.hostname}`);
+  });
+
+  $('btn-toggle-theme').addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+    applyTheme(cur === 'light' ? 'dark' : 'light');
+    closeUserMenu();
   });
 
   $('btn-open-chpw').addEventListener('click', () => { closeUserMenu(); openChangePasswordModal(false); });

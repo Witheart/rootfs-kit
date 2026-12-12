@@ -14,8 +14,8 @@
       <div class="login-brand">
         <div class="brand-badge">RK</div>
         <div>
-          <h1>rootfs-kit 控制台</h1>
-          <p class="muted">嵌入式 Linux 根文件系统差异管理与全量镜像发布平台</p>
+          <h1>rootfs-kit</h1>
+          <p class="muted small">根文件系统构建与发布控制台</p>
         </div>
       </div>
       <div id="login-host-info" class="info-pill"></div>
@@ -31,9 +31,7 @@
         <div id="login-error" class="alert alert-danger hidden"></div>
         <button type="submit" class="btn btn-primary btn-lg">登录控制台</button>
       </form>
-      <p class="login-hint muted">
-        账号由管理员在构建机通过 <code>./scripts/web_start.sh --init-admin</code> 或后台用户管理维护。
-      </p>
+      <p class="login-hint muted">忘记密码请联系管理员重置</p>
     </div>
   </div>
 
@@ -76,6 +74,7 @@
       <div class="sidebar-footer">
         <div id="user-menu-popover" class="user-menu-popover hidden">
           <button type="button" id="btn-open-prefs" class="user-menu-item">个人偏好与 Git 身份</button>
+          <button type="button" id="btn-toggle-theme" class="user-menu-item">切换浅色主题</button>
           <button type="button" id="btn-open-chpw" class="user-menu-item">修改密码</button>
           <div class="user-menu-divider"></div>
           <button type="button" id="btn-logout" class="user-menu-item danger">退出登录</button>
@@ -93,7 +92,7 @@
 
     <main class="main-area">
       <div id="non-root-banner" class="banner banner-warn hidden">
-        <span>⚠ 当前 Web 服务未以 root 权限启动：可正常浏览状态、切换分支、编辑配置、下载归档和执行 <code>--dry-run</code> 预检；正式构建打包请使用 <code>sudo -E ./scripts/web_start.sh</code> 启动。</span>
+        <span>⚠ 当前未以 root 运行，仅支持浏览与预检；正式构建需 <code>sudo -E ./scripts/web_start.sh</code>。</span>
       </div>
 
       <div id="global-toast" class="toast hidden"></div>
@@ -101,10 +100,7 @@
       <!-- 视图 1: 总览仪表盘 -->
       <section id="view-dashboard" class="view active">
         <div class="view-header">
-          <div>
-            <h2>总览</h2>
-            <p class="muted">资源锁、运行任务与磁盘余量</p>
-          </div>
+          <h2>总览</h2>
           <div class="header-actions">
             <button id="btn-refresh-dashboard" class="btn btn-secondary btn-sm">刷新</button>
             <button id="btn-goto-wizard" class="btn btn-primary btn-sm">+ 开始构建</button>
@@ -138,10 +134,7 @@
 
         <div class="card mt-16">
           <div class="card-header">
-            <div>
-              <h3>SDK Profiles</h3>
-              <span class="muted small">点击卡片进入构建向导 · 私有 Profile 仅自己可见</span>
-            </div>
+            <h3>SDK Profiles</h3>
             <button id="btn-dash-new-profile" class="btn btn-primary btn-sm">+ 新建 Profile</button>
           </div>
           <div id="dash-profiles" class="profile-grid"></div>
@@ -159,10 +152,7 @@
       <!-- 视图 2: 构建发布 (4步分步向导 + 最终总览确认) -->
       <section id="view-wizard" class="view">
         <div class="view-header">
-          <div>
-            <h2>构建发布</h2>
-            <p class="muted">按步骤核对分支、来源与构建项，最后在总览页统一确认</p>
-          </div>
+          <h2>构建发布</h2>
           <div class="header-actions">
             <button id="btn-reload-profile" class="btn btn-secondary btn-sm">刷新状态</button>
             <button id="btn-wiz-new-profile" class="btn btn-primary btn-sm">+ 新建 Profile</button>
@@ -207,7 +197,7 @@
             <div class="wiz-step-pane active" data-step="1">
               <div class="card">
                 <div class="card-header">
-                  <h3>1. 选择 Profile、核对分支与底座</h3>
+                  <h3>1. 环境与分支</h3>
                 </div>
                 <div class="card-body">
                   <div class="form-row">
@@ -284,19 +274,18 @@
                     <div id="wiz-base-detail" class="small mono muted mt-4"></div>
                     <div id="wiz-base-lfs-cred" class="grid-2 mt-8 hidden">
                       <label class="field">
-                        <span>底座 LFS 自动拉取 Git 用户名（免密/本地已有缓存可留空）</span>
-                        <input type="text" id="wiz-lfs-user" placeholder="例如 yourname" />
+                        <span>LFS 拉取用户名</span>
+                        <input type="text" id="wiz-lfs-user" placeholder="免密可留空" />
                       </label>
                       <label class="field">
-                        <span>底座 LFS 自动拉取 Git 密码 / Token（仅本次内存传递）</span>
-                        <input type="password" id="wiz-lfs-pass" autocomplete="off" placeholder="留空将优先尝试本地缓存或免密" />
+                        <span>LFS 拉取密码 / Token</span>
+                        <input type="password" id="wiz-lfs-pass" autocomplete="off" placeholder="留空优先本地缓存" />
                       </label>
                     </div>
                   </div>
 
-                  <div class="wiz-step-footer">
-                    <span class="small muted">确认好目标 Profile、分支与底座后进入下一步</span>
-                    <button type="button" class="btn btn-primary wiz-next-btn" data-goto="2">下一步：选择镜像来源 →</button>
+                  <div class="wiz-step-footer" style="justify-content:flex-end">
+                    <button type="button" class="btn btn-primary wiz-next-btn" data-goto="2">下一步 →</button>
                   </div>
                 </div>
               </div>
@@ -312,15 +301,15 @@
                   <div class="mode-tabs" id="wiz-mode-tabs">
                     <button type="button" class="mode-tab active" data-mode="board">
                       <strong>开发板直拉</strong>
-                      <span>SSH 增量同步开发板系统</span>
+                      <span>SSH 同步开发板</span>
                     </button>
                     <button type="button" class="mode-tab" data-mode="board-img">
                       <strong>本地镜像导入</strong>
-                      <span>从本机 .ext4 / .img / 目录导入</span>
+                      <span>本机 .ext4 / .img / 目录</span>
                     </button>
                     <button type="button" class="mode-tab" data-mode="from-git">
                       <strong>Git 离线还原</strong>
-                      <span>无板按当前分支或历史提交还原</span>
+                      <span>无板按提交还原</span>
                     </button>
                   </div>
 
@@ -328,22 +317,22 @@
                   <div id="wiz-panel-board" class="mode-panel mt-16 form-stack">
                     <div class="subcard form-stack">
                       <div class="subcard-title">
-                        <span>开发板 IP 地址</span>
+                        <span>开发板 IP</span>
                         <div class="seg-toggle" id="wiz-ip-mode-toggle">
-                          <button type="button" class="seg-btn active" data-ipmode="prefix">网段快捷输入</button>
-                          <button type="button" class="seg-btn" data-ipmode="full">完整地址输入</button>
+                          <button type="button" class="seg-btn active" data-ipmode="prefix">网段快捷</button>
+                          <button type="button" class="seg-btn" data-ipmode="full">完整地址</button>
                         </div>
                       </div>
 
                       <div id="wiz-ip-prefix-wrap">
                         <div class="ip-prefix-group">
                           <span class="ip-prefix-chip" id="wiz-ip-prefix-label">192.168.x.</span>
-                          <input type="text" id="wiz-board-ip-suffix" placeholder="只需输入末段，例如 120" />
+                          <input type="text" id="wiz-board-ip-suffix" placeholder="输入末段，如 120" />
                         </div>
                       </div>
 
                       <div id="wiz-ip-full-wrap" class="hidden">
-                        <input type="text" id="wiz-board-host" class="mono" placeholder="输入完整 IP 或 user@ip，例如 192.168.x.x" />
+                        <input type="text" id="wiz-board-host" class="mono" placeholder="输入完整 IP 或 user@ip" />
                       </div>
 
                       <div class="small muted mono" id="wiz-board-resolved-preview">目标连接：未填写</div>
@@ -351,24 +340,23 @@
 
                     <div class="subcard form-stack">
                       <div class="subcard-title">
-                        <span>开发板账户与密码（全局预设）</span>
-                        <span class="small muted">默认选中第一项</span>
+                        <span>开发板凭据</span>
                       </div>
                       <div id="wiz-cred-presets" class="cred-preset-grid"></div>
                       <div id="wiz-custom-cred-wrap" class="grid-2 hidden">
                         <label class="field">
                           <span>SSH 用户名</span>
-                          <input type="text" id="wiz-board-custom-user" value="root" placeholder="例如 root" />
+                          <input type="text" id="wiz-board-custom-user" value="root" placeholder="root" />
                         </label>
                         <label class="field">
-                          <span>SSH 密码（免密可留空；仅本次内存传递）</span>
-                          <input type="password" id="wiz-board-pass" autocomplete="off" placeholder="输入自定义密码或留空使用 SSH Key" />
+                          <span>SSH 密码（留空免密）</span>
+                          <input type="password" id="wiz-board-pass" autocomplete="off" placeholder="留空使用 SSH Key" />
                         </label>
                       </div>
                     </div>
 
                     <div class="inline-action">
-                      <button type="button" id="btn-test-board" class="btn btn-secondary btn-sm">测试开发板 SSH 连通性</button>
+                      <button type="button" id="btn-test-board" class="btn btn-secondary btn-sm">测试连接</button>
                       <span id="wiz-board-test-result" class="small muted"></span>
                     </div>
                   </div>
@@ -376,9 +364,9 @@
                   <!-- 模式 B: 本地镜像导入 -->
                   <div id="wiz-panel-board-img" class="mode-panel mt-16 hidden">
                     <label class="field">
-                      <span>本地镜像文件或 rootfs 目录绝对路径</span>
+                      <span>本地镜像或目录路径</span>
                       <div class="path-input-group">
-                        <input type="text" id="wiz-board-img" placeholder="例如 /path/to/rootfs.ext4 或 /path/to/rootfs_dir" />
+                        <input type="text" id="wiz-board-img" placeholder="/path/to/rootfs.ext4" />
                         <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="wiz-board-img" data-mode="any" data-title="选择本地镜像文件或 rootfs 目录">浏览...</button>
                       </div>
                     </label>
@@ -386,23 +374,20 @@
 
                   <!-- 模式 C: Git 离线还原 -->
                   <div id="wiz-panel-from-git" class="mode-panel mt-16 hidden">
-                    <div class="alert alert-info">
-                      不连开发板，依据数据仓 <code>base.conf + overlay/ + meta/</code> 离线无损重建根文件系统；可选定任意历史提交回溯打包（不改动当前工作区）。
-                    </div>
-                    <div class="inline-action mt-12">
+                    <div class="inline-action">
                       <label class="field flex-1">
-                        <span>目标还原版本（默认当前分支 HEAD）</span>
+                        <span>目标还原版本</span>
                         <select id="wiz-git-ref">
                           <option value="">当前分支最新提交 (HEAD)</option>
                         </select>
                       </label>
-                      <button type="button" id="btn-view-commit-diff" class="btn btn-secondary btn-sm" style="margin-top:20px">查看该版本变更</button>
+                      <button type="button" id="btn-view-commit-diff" class="btn btn-secondary btn-sm" style="margin-top:20px">查看变更</button>
                     </div>
                   </div>
 
                   <div class="wiz-step-footer">
                     <button type="button" class="btn btn-ghost wiz-prev-btn" data-goto="1">← 上一步</button>
-                    <button type="button" class="btn btn-primary wiz-next-btn" data-goto="3">下一步：构建选项与说明 →</button>
+                    <button type="button" class="btn btn-primary wiz-next-btn" data-goto="3">下一步 →</button>
                   </div>
                 </div>
               </div>
@@ -412,7 +397,7 @@
             <div class="wiz-step-pane" data-step="3">
               <div class="card">
                 <div class="card-header">
-                  <h3>3. 编译、.ko、Git 提交与版本说明</h3>
+                  <h3>3. 构建与说明</h3>
                 </div>
                 <div class="card-body">
                   <div class="check-grid">
@@ -420,21 +405,21 @@
                       <input type="checkbox" id="wiz-build-uboot" checked />
                       <div>
                         <strong>重编 U-Boot</strong>
-                        <span>重新编译引导镜像</span>
+                        <span>引导镜像</span>
                       </div>
                     </label>
                     <label class="check-item">
                       <input type="checkbox" id="wiz-build-kernel" checked />
                       <div>
                         <strong>重编 Kernel</strong>
-                        <span>重新编译内核与驱动模块</span>
+                        <span>内核与模块</span>
                       </div>
                     </label>
                     <label class="check-item">
                       <input type="checkbox" id="wiz-sync-ko" checked />
                       <div>
-                        <strong>同步内核模块 (.ko)</strong>
-                        <span>按当前分支规则同步 .ko 到镜像</span>
+                        <strong>同步 .ko</strong>
+                        <span>按分支规则</span>
                       </div>
                     </label>
                     <label class="check-item">
@@ -444,35 +429,35 @@
                           <strong>重编 firmware</strong>
                           <span id="wiz-fw-logo-badge" class="badge badge-neutral hidden"></span>
                         </div>
-                        <span id="wiz-fw-desc">根据是否含 logo 分区自动选择</span>
+                        <span id="wiz-fw-desc">按 logo 分区自动判断</span>
                       </div>
                     </label>
                     <label class="check-item">
                       <input type="checkbox" id="wiz-build-updateimg" checked />
                       <div>
                         <strong>重编 updateimg</strong>
-                        <span>打包生成全量升级包 update.img</span>
+                        <span>生成 update.img</span>
                       </div>
                     </label>
                     <label class="check-item">
                       <input type="checkbox" id="wiz-backup-existing" checked />
                       <div>
                         <strong>备份旧镜像</strong>
-                        <span>覆盖前保留一份旧镜像备份</span>
+                        <span>覆盖前备份</span>
                       </div>
                     </label>
                     <label class="check-item">
                       <input type="checkbox" id="wiz-archive-update" checked />
                       <div>
                         <strong>归档 update.img</strong>
-                        <span>保存历史发布包与校验值</span>
+                        <span>保存发布包</span>
                       </div>
                     </label>
                     <label class="check-item">
                       <input type="checkbox" id="wiz-archive-rootfs" />
                       <div>
-                        <strong>同时归档 rootfs.ext4</strong>
-                        <span>归档目录额外保留 rootfs.ext4</span>
+                        <strong>归档 rootfs.ext4</strong>
+                        <span>额外保留 ext4</span>
                       </div>
                     </label>
                   </div>
@@ -485,40 +470,36 @@
                         <strong>⚠ 当前分支未配置 .ko 规则</strong>
                         <button type="button" id="btn-ko-warn-config" class="btn btn-primary btn-xs">配置 .ko</button>
                       </div>
-                      <p class="small mt-4">可点击右上角一键应用预设或扫描 SDK 勾选并提交；若本次临时跳过，请勾选下方确认。</p>
                       <label class="inline-check mt-8">
                         <input type="checkbox" id="wiz-force-no-ko" />
-                        <span>已确认当前分支无 .ko 需同步，强制继续</span>
+                        <span>确认当前分支无需 .ko，强制继续</span>
                       </label>
                     </div>
                   </div>
 
                   <!-- Git 差异提交区 -->
-                  <div id="wiz-git-card" class="mt-16">
+                  <div id="wiz-git-card" class="mt-12">
                     <div id="wiz-no-repo-warn" class="alert alert-danger hidden mb-8">
-                      <div>
-                        <strong>⚠ 当前 Profile 未配置有效的 ROOTFS_REPO</strong>
-                        <p class="small mt-4">若本次仅临时打包，请展开下方“高级提交选项”勾选跳过差异提取。</p>
-                      </div>
+                      <strong>⚠ 未配置 ROOTFS_REPO</strong>（临时打包请在高级选项勾选跳过差异提取）
                     </div>
 
                     <div class="subcard">
                       <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
                         <label class="inline-check">
                           <input type="checkbox" id="wiz-auto-push" />
-                          <span><strong>提交后自动推送到 origin</strong>（含 Git LFS 大文件）</span>
+                          <span><strong>提交后自动推送到 origin</strong></span>
                         </label>
                         <span id="wiz-git-author-summary" class="small mono muted">默认使用账号绑定身份</span>
                       </div>
 
                       <div id="wiz-git-push-cred" class="grid-2 mt-12 hidden">
                         <label class="field">
-                          <span>Git 用户名（免密可留空）</span>
-                          <input type="text" id="wiz-git-push-user" autocomplete="off" placeholder="留空按远端默认或免密" />
+                          <span>Git 用户名</span>
+                          <input type="text" id="wiz-git-push-user" autocomplete="off" placeholder="免密可留空" />
                         </label>
                         <label class="field">
-                          <span>Git 密码 / Token（内存临时生效，用后即焚）</span>
-                          <input type="password" id="wiz-git-push-pass" autocomplete="off" placeholder="绝不落盘" />
+                          <span>Git 密码 / Token</span>
+                          <input type="password" id="wiz-git-push-pass" autocomplete="off" placeholder="仅本次内存有效" />
                         </label>
                       </div>
                     </div>
@@ -526,54 +507,54 @@
 
                   <!-- 折叠高级项 -->
                   <details class="advanced-box mt-12">
-                    <summary>高级选项（清理策略、自定义输出路径、跳过提取/覆盖提交人）</summary>
+                    <summary>高级选项</summary>
                     <div class="advanced-body form-stack">
                       <div id="wiz-sensitive-box" class="grid-2">
                         <label class="field">
-                          <span>NetworkManager 网络配置残留</span>
+                          <span>NetworkManager 网络配置</span>
                           <select id="wiz-nm-policy">
-                            <option value="ask" selected>探测到时弹窗决定（默认）</option>
-                            <option value="keep">保留网络配置</option>
-                            <option value="clean">清空网络配置</option>
+                            <option value="ask" selected>探测时询问</option>
+                            <option value="keep">保留</option>
+                            <option value="clean">清空</option>
                           </select>
                         </label>
                         <label class="field">
-                          <span>用户垃圾桶残留</span>
+                          <span>用户垃圾桶</span>
                           <select id="wiz-trash-policy">
-                            <option value="ask" selected>探测到时弹窗决定（默认）</option>
-                            <option value="keep">保留垃圾桶文件</option>
-                            <option value="clean">清空垃圾桶</option>
+                            <option value="ask" selected>探测时询问</option>
+                            <option value="keep">保留</option>
+                            <option value="clean">清空</option>
                           </select>
                         </label>
                       </div>
                       <div class="check-grid">
                         <label class="check-item">
                           <input type="checkbox" id="wiz-fast-extract" />
-                          <div><strong>快速差异提取（慎用）</strong><span>跳过同大小且同时间文件</span></div>
+                          <div><strong>快速提取</strong><span>跳过同大小且同时间</span></div>
                         </label>
                         <label class="check-item">
                           <input type="checkbox" id="wiz-no-extract" />
-                          <div><strong>跳过差异提取与提交</strong><span>仅打包镜像，不回写数据仓</span></div>
+                          <div><strong>跳过差异提取</strong><span>仅打包不写数据仓</span></div>
                         </label>
                         <label class="check-item">
                           <input type="checkbox" id="wiz-no-commit" />
-                          <div><strong>仅提取差异，暂不 commit</strong><span>改动保留在工作区</span></div>
+                          <div><strong>暂不 commit</strong><span>改动保留在工作区</span></div>
                         </label>
                       </div>
                       <div id="wiz-git-author-box" class="grid-2">
                         <label class="field">
-                          <span>本次提交人姓名</span>
-                          <input type="text" id="wiz-git-name" placeholder="默认使用登录账号 Git 姓名" />
+                          <span>提交人姓名</span>
+                          <input type="text" id="wiz-git-name" placeholder="默认账号姓名" />
                         </label>
                         <label class="field">
-                          <span>本次提交人邮箱</span>
+                          <span>提交人邮箱</span>
                           <input type="text" id="wiz-git-email" placeholder="you@example.com" />
                         </label>
                       </div>
                       <label class="field">
-                        <span>自定义 rootfs.ext4 输出路径（留空用 Profile 默认位置）</span>
+                        <span>自定义 rootfs.ext4 输出路径</span>
                         <div class="path-input-group">
-                          <input type="text" id="wiz-output-path" placeholder="例如 /tmp/test_rootfs.ext4" />
+                          <input type="text" id="wiz-output-path" placeholder="留空使用 Profile 默认路径" />
                           <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="wiz-output-path" data-mode="any" data-title="选择输出目录或已有镜像文件">浏览...</button>
                         </div>
                       </label>
@@ -582,7 +563,7 @@
 
                   <!-- 更高的版本说明输入框 -->
                   <label class="field mt-16">
-                    <span>版本说明 *（将写入目标镜像 /etc/buildinfo 并作为 Git commit 说明）</span>
+                    <span>版本说明 *（写入 /etc/buildinfo 与 Git commit）</span>
                     <textarea id="wiz-commit-msg" rows="6" placeholder="例如：&#10;v2026.12.12&#10;1. 修复双屏显示异常&#10;2. 更新 WiFi 驱动模块"></textarea>
                   </label>
 
@@ -598,10 +579,7 @@
             <div class="wiz-step-pane" data-step="4">
               <div class="card">
                 <div class="card-header">
-                  <div>
-                    <h3>4. 构建总览确认</h3>
-                    <span class="small muted">请核对以下所有选项，任何一项都可点右上角“修改”快速返回调整</span>
-                  </div>
+                  <h3>4. 构建总览确认</h3>
                 </div>
                 <div class="card-body">
                   <div id="wiz-review-warnings" class="form-stack mb-8"></div>
@@ -624,12 +602,9 @@
       <!-- 视图 3: 任务与实时终端 -->
       <section id="view-jobs" class="view">
         <div class="view-header">
-          <div>
-            <h2>任务队列与实时终端</h2>
-            <p class="muted">支持多 SDK 并发运行监控、SSE 实时 ANSI 彩色日志流与运行中交互确认</p>
-          </div>
+          <h2>任务日志</h2>
           <div class="header-actions">
-            <button id="btn-refresh-jobs" class="btn btn-secondary">刷新列表</button>
+            <button id="btn-refresh-jobs" class="btn btn-secondary btn-sm">刷新列表</button>
           </div>
         </div>
 
@@ -701,13 +676,10 @@
       <!-- 视图 4: 发布归档中心 -->
       <section id="view-archives" class="view">
         <div class="view-header">
-          <div>
-            <h2>发布归档中心</h2>
-            <p class="muted">按 Profile 浏览所有历史发布包、SHA-256 校验值与旧镜像备份，支持 5GB+ 大文件断点续传下载</p>
-          </div>
+          <h2>发布归档</h2>
           <div class="header-actions">
             <select id="arch-profile-filter"></select>
-            <button id="btn-refresh-archives" class="btn btn-secondary">刷新归档</button>
+            <button id="btn-refresh-archives" class="btn btn-secondary btn-sm">刷新</button>
           </div>
         </div>
         <div id="archives-list" class="archive-list"></div>
@@ -716,10 +688,7 @@
       <!-- 视图 5: 系统管理 -->
       <section id="view-configs" class="view">
         <div class="view-header">
-          <div>
-            <h2>系统管理</h2>
-            <p class="muted">配置文件、团队账号与操作审计</p>
-          </div>
+          <h2>系统管理</h2>
         </div>
 
         <div class="sub-tabs" id="admin-tabs">
@@ -799,10 +768,9 @@
                   </label>
                 </div>
                 <label class="field">
-                  <span>初始 / 重置密码（新建必填，至少 4 位；更新已有用户留空表示不修改密码）</span>
-                  <input type="password" id="uf-password" autocomplete="new-password" placeholder="新建或重置密码后，该用户下次登录必须修改密码" />
+                  <span>初始 / 重置密码（新建至少 4 位，留空不改）</span>
+                  <input type="password" id="uf-password" autocomplete="new-password" placeholder="首次登录须修改密码" />
                 </label>
-                <p class="small muted">提示：新建账号或为其重置初始密码后，该成员首次登录系统时会被强制要求设置个人新密码。</p>
                 <div id="uf-msg" class="alert hidden"></div>
                 <button type="submit" class="btn btn-primary">保存成员信息</button>
               </form>
@@ -839,7 +807,7 @@
             <button type="button" id="bp-close" class="btn btn-ghost btn-xs">Esc</button>
           </div>
         </div>
-        <input type="text" id="bp-search" class="bp-search-input" autocomplete="off" placeholder="输入分支名关键字即时筛选（支持空格分词，↑↓ 选择，Enter 切换）..." />
+        <input type="text" id="bp-search" class="bp-search-input" autocomplete="off" placeholder="输入关键字即时筛选分支..." />
       </div>
       <div id="bp-list" class="bp-list"></div>
       <div class="bp-footer">
@@ -887,12 +855,12 @@
             <span id="bm-summary-badges" class="small muted">加载中...</span>
             <span id="bm-lfs-cache-badge" class="badge badge-neutral hidden"></span>
           </div>
-          <h3 class="mt-4">选择分支与历史提交/本地镜像建立底座 (Git LFS)</h3>
+          <h3 class="mt-4">分支底座管理</h3>
           <div id="bm-repo-path" class="small mono muted mt-4"></div>
         </div>
         <div class="inline-action" style="gap:8px">
-          <button type="button" id="bm-lfs-prune-btn" class="btn btn-ghost btn-sm" title="安全清理已推送到远端且不再被当前 HEAD 引用的旧 LFS 本地缓存">清理 LFS 旧缓存</button>
-          <button type="button" id="bm-fetch-btn" class="btn btn-secondary btn-sm">拉取远端分支</button>
+          <button type="button" id="bm-lfs-prune-btn" class="btn btn-ghost btn-sm" title="清理已推送且不再被引用的旧 LFS 本地缓存">清理 LFS 缓存</button>
+          <button type="button" id="bm-fetch-btn" class="btn btn-secondary btn-sm">拉取远端</button>
           <button type="button" id="bm-close" class="btn btn-ghost btn-sm">关闭</button>
         </div>
       </div>
@@ -927,63 +895,59 @@
             </div>
 
             <div class="bm-src-tabs">
-              <button type="button" class="bm-src-tab active" data-srcmode="commit">从该分支历史提交选择（老分支迁移）</button>
-              <button type="button" class="bm-src-tab" data-srcmode="local">从宿主机本地文件导入（新分支建底座）</button>
+              <button type="button" class="bm-src-tab active" data-srcmode="commit">从历史提交</button>
+              <button type="button" class="bm-src-tab" data-srcmode="local">从本地文件</button>
             </div>
 
             <div id="bm-commit-panel">
-              <div class="bm-section-title mt-8">1. 选择作为底座来源的提交（自动识别提交中的 .7z / .img / .ext4 / .zst）</div>
+              <div class="bm-section-title mt-8">1. 选择来源提交</div>
               <div id="bm-commits-list" class="bm-commits-list"></div>
 
               <div id="bm-multi-file-wrap" class="mt-8 hidden">
                 <label class="field">
-                  <span>该提交包含多个候选镜像/归档，请选择要作为底座的文件 *</span>
+                  <span>选择底座文件 *</span>
                   <select id="bm-source-file"></select>
                 </label>
               </div>
             </div>
 
             <div id="bm-local-panel" class="hidden mt-8">
-              <div class="bm-section-title">1. 选择宿主机本地根文件系统镜像或归档（.img / .ext4 / .7z / .zst）</div>
+              <div class="bm-section-title">1. 选择本地镜像或归档</div>
               <label class="field">
-                <span>本地文件绝对路径 *</span>
+                <span>本地文件路径 *</span>
                 <div class="path-input-group">
-                  <input type="text" id="bm-local-file" placeholder="例如 /path/to/ubuntu-20.04-base.img 或 .7z" />
+                  <input type="text" id="bm-local-file" placeholder=".img / .ext4 / .7z / .zst" />
                   <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="bm-local-file" data-mode="file" data-title="选择本地根文件系统底座镜像或归档">浏览...</button>
                 </div>
               </label>
-              <p class="small muted mt-4">适用于新建分支从零建立底座：程序会自动解压/校验 ext4、存入 <code>base/</code>、接入 Git LFS 并生成独立提交。</p>
             </div>
 
-            <div class="bm-section-title mt-12">2. 底座配置与独立提交选项</div>
-            <div class="alert alert-info small">
-              程序将自动：切至目标分支 → 按需拉取该提交的 LFS 文件 → 解压 <code>.7z/.zst</code> 为 ext4 <code>.img</code> 并存入 <code>base/</code> → 自动生成 <code>base.conf</code>、补齐 <code>.gitattributes</code> (Git LFS) 与 <code>exclude.list</code> → 校验 LFS 指针 → 以你的账号身份生成独立提交。
-            </div>
+            <div class="bm-section-title mt-12">2. 底座与提交信息</div>
 
             <div class="grid-2 mt-8">
               <label class="field">
-                <span>底座说明标签 (BASE_LABEL)</span>
-                <input type="text" id="bm-base-label" placeholder="自动生成，可自定义" />
+                <span>底座标签 (BASE_LABEL)</span>
+                <input type="text" id="bm-base-label" placeholder="留空自动生成" />
               </label>
               <label class="field">
-                <span>独立提交说明 (Commit Message) *</span>
-                <input type="text" id="bm-commit-msg" placeholder="chore(base): 基于 ... 建立分支底座" />
+                <span>提交说明 *</span>
+                <input type="text" id="bm-commit-msg" placeholder="chore(base): 建立分支底座" />
               </label>
             </div>
 
             <div class="bm-checks mt-8">
               <label class="inline-check" id="bm-remove-old-wrap">
                 <input type="checkbox" id="bm-remove-old" checked />
-                <span>建底座后从当前分支移除原归档文件（历史提交仍完整保留）</span>
+                <span>移除当前分支旧归档（历史保留）</span>
               </label>
               <label class="inline-check">
                 <input type="checkbox" id="bm-auto-push" />
-                <span>提交后自动推送到远端 origin（含 Git LFS 底座文件上传）</span>
+                <span>提交后自动推送到 origin</span>
               </label>
             </div>
 
             <div id="bm-cred-box" class="subcard mt-8 hidden">
-              <div class="small muted" id="bm-cred-hint">远端拉取 LFS 或推送分支如需要 HTTP 认证，可在此填写凭据（仅本次内存生效，绝不落盘）：</div>
+              <div class="small muted" id="bm-cred-hint">Git HTTP 认证（免密可留空）：</div>
               <div class="grid-2 mt-6">
                 <label class="field">
                   <span>Git 用户名</span>
@@ -1064,27 +1028,26 @@
             <span class="badge badge-info">分支 .ko 配置</span>
             <span id="kc-branch-badge" class="badge badge-neutral mono">-</span>
           </div>
-          <h3 class="mt-4">可视化配置当前分支 <code>ko_sync.conf</code></h3>
-          <div class="small muted mt-4">规则保存在数据仓根目录 <code>ko_sync.conf</code>，随 Git 分支切换自动生效（优先级最高）。</div>
+          <h3 class="mt-4">配置 <code>ko_sync.conf</code></h3>
         </div>
         <button type="button" id="kc-close" class="btn btn-ghost btn-sm">关闭</button>
       </div>
       <div class="modal-body form-stack">
         <div id="kc-detected-banner" class="subcard hidden"></div>
         <div>
-          <div class="bm-section-title">1. 一键应用常用 WiFi / 驱动预设（RK3588 &amp; RK3568 通用）</div>
+          <div class="bm-section-title">1. 常用驱动预设</div>
           <div id="kc-presets" class="kc-preset-grid"></div>
         </div>
 
         <details class="advanced-box" open>
-          <summary>2. 从当前 SDK 已编译出的内核模块 (.ko) 快速勾选添加</summary>
+          <summary>2. 从 SDK 已编译 .ko 添加</summary>
           <div class="advanced-body">
             <div class="inline-action" style="gap:8px">
-              <input type="text" id="kc-scan-filter" class="flex-1" placeholder="筛选已编译 .ko（如 brcm、dhd、cyw、aic8800、hailo）..." />
+              <input type="text" id="kc-scan-filter" class="flex-1" placeholder="筛选 .ko 关键字..." />
               <select id="kc-default-dst-dir" style="width:230px">
-                <option value="/root/">默认板端落点: /root/</option>
-                <option value="/lib/modules/{KVER}/">默认板端落点: /lib/modules/{KVER}/</option>
-                <option value="/vendor/lib/modules/">默认板端落点: /vendor/lib/modules/</option>
+                <option value="/root/">落点: /root/</option>
+                <option value="/lib/modules/{KVER}/">落点: /lib/modules/{KVER}/</option>
+                <option value="/vendor/lib/modules/">落点: /vendor/lib/modules/</option>
               </select>
             </div>
             <div id="kc-scanned-list" class="kc-scanned-list mt-8"></div>
@@ -1093,14 +1056,14 @@
 
         <div>
           <div class="inline-action" style="justify-content:space-between;margin-bottom:6px">
-            <div class="bm-section-title" style="margin:0">3. 当前分支生效规则列表</div>
+            <div class="bm-section-title" style="margin:0">3. 当前分支规则</div>
             <div class="inline-action" style="gap:6px">
               <span id="kc-mode-badge" class="badge badge-info">规则模式</span>
-              <button type="button" id="kc-add-row" class="btn btn-secondary btn-xs">+ 手动添加一行</button>
+              <button type="button" id="kc-add-row" class="btn btn-secondary btn-xs">+ 添加</button>
             </div>
           </div>
           <div id="kc-none-banner" class="alert alert-info small hidden">
-            当前已选择 <strong>NONE（无独立 .ko 模块）</strong>，构建时将显式跳过 .ko 同步且不再弹出未配置警告。点击上方任意驱动预设或“+ 手动添加一行”即可切换回规则模式。
+            当前为 <strong>NONE（无独立 .ko）</strong>，构建时自动跳过 .ko 同步。
           </div>
           <div id="kc-rules-list" class="kc-rules-list"></div>
         </div>
@@ -1108,18 +1071,18 @@
         <div class="subcard">
           <label class="inline-check">
             <input type="checkbox" id="kc-auto-commit" checked />
-            <span>保存后自动作为独立提交提交 <code>ko_sync.conf</code>（保持工作区干净，不阻挡后续切分支）</span>
+            <span>保存后自动提交 <code>ko_sync.conf</code></span>
           </label>
           <label class="field mt-8" id="kc-commit-msg-wrap">
-            <span>独立提交说明（留空自动生成）</span>
-            <input type="text" id="kc-commit-msg" placeholder="chore(ko): 配置当前分支 .ko 同步规则" />
+            <span>提交说明</span>
+            <input type="text" id="kc-commit-msg" placeholder="留空自动生成" />
           </label>
         </div>
 
         <div id="kc-error" class="alert alert-danger hidden"></div>
       </div>
       <div class="bm-footer">
-        <div id="kc-footer-hint" class="small muted">提示：保存后将立即刷新发布向导中的 .ko 实时命中预览</div>
+        <div id="kc-footer-hint" class="small muted"></div>
         <div class="inline-action" style="gap:8px">
           <button type="button" id="kc-cancel" class="btn btn-ghost">取消</button>
           <button type="button" id="kc-save" class="btn btn-primary">保存配置</button>
@@ -1140,7 +1103,7 @@
         <button type="button" id="gd-close" class="btn btn-ghost btn-sm">关闭</button>
       </div>
       <div class="modal-body form-stack">
-        <p class="small muted">以下为 <code>git status --porcelain</code> 输出（仅展示前 60 项）。当工作区存在未提交改动时，系统会阻止切换分支与建立底座，以防误覆盖未保存内容。</p>
+        <p class="small muted">以下为未提交改动（最多显示 60 项），切分支或建底座前请先清理或提交。</p>
         <div id="gd-list" class="terminal terminal-compact" style="max-height:360px"></div>
       </div>
     </div>
@@ -1371,7 +1334,6 @@
         <button id="pf-close" class="btn btn-ghost btn-sm">关闭</button>
       </div>
       <form id="pf-form" class="modal-body form-stack">
-        <p class="small muted">以下设置绑定在您的个人账号下，切换任何 Profile 时自动生效，不影响其他同事。</p>
         <div class="grid-2">
           <label class="field">
             <span>显示名称</span>
@@ -1453,7 +1415,7 @@
         <button id="chpw-cancel-btn" class="btn btn-ghost btn-sm">取消</button>
       </div>
       <form id="chpw-form" class="modal-body form-stack">
-        <p id="chpw-desc" class="small muted">为保障局域网构建机安全，首次登录或密码被管理员重置后，必须先修改为您的个人密码（至少 6 位，且不能与当前密码相同）后才可继续使用。</p>
+        <p id="chpw-desc" class="small muted">请设置新的个人密码（至少 6 位，且与当前密码不同）。</p>
         <label class="field">
           <span>当前密码（初始密码）</span>
           <input type="password" id="chpw-old" autocomplete="current-password" required placeholder="请输入当前密码" />

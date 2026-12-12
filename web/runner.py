@@ -745,6 +745,8 @@ class JobManager:
         env = dict(os.environ)
         env["ROOTFS_KIT_WEB_EVENTS"] = "1"
         env["TERM"] = "xterm-256color"
+        if prof.get("SDK_USER"):
+            env["ROOTFS_KIT_DEFAULT_SDK_USER"] = str(prof["SDK_USER"])
         if askpass_path:
             env["ROOTFS_KIT_GIT_ASKPASS"] = str(askpass_path)
 
@@ -868,6 +870,8 @@ class JobManager:
             "--branch",
             branch,
         ]
+        if prof.get("SDK_USER"):
+            argv.extend(["--sdk-user", str(prof["SDK_USER"])])
         if source_mode == "local":
             argv.extend(["--local-file", local_file])
             display_argv.extend(["--local-file", local_file])
@@ -935,6 +939,8 @@ class JobManager:
         env = dict(os.environ)
         env["ROOTFS_KIT_WEB_EVENTS"] = "1"
         env["TERM"] = "xterm-256color"
+        if prof.get("SDK_USER"):
+            env["ROOTFS_KIT_DEFAULT_SDK_USER"] = str(prof["SDK_USER"])
         if askpass_path:
             env["ROOTFS_KIT_GIT_ASKPASS"] = str(askpass_path)
 

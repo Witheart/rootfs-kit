@@ -406,7 +406,21 @@ PROFILE_NAME="${PROFILE_NAME:-$([[ -n "$PROFILE_PATH" ]] && basename "$PROFILE_P
 PROFILE_DESC="${PROFILE_DESC:-}"
 CHIP_FAMILY="${CHIP_FAMILY:-}"
 SDK_DIR="${SDK_DIR:-}"
-SDK_USER="${SDK_USER:-${SUDO_USER:-$(id -un)}}"
+if [[ -z "${SDK_USER:-}" ]]; then
+    SDK_USER="${ROOTFS_KIT_DEFAULT_SDK_USER:-${SUDO_USER:-}}"
+fi
+if [[ -z "${SDK_USER:-}" ]]; then
+    for _probe_dir in "$SDK_DIR" "$REPO_DIR" "$TOOL_DIR"; do
+        if [[ -n "$_probe_dir" && -e "$_probe_dir" ]]; then
+            _owner="$(stat -c '%U' "$_probe_dir" 2>/dev/null || true)"
+            if [[ -n "$_owner" && "$_owner" != "root" && "$_owner" != "UNKNOWN" ]] && id "$_owner" >/dev/null 2>&1; then
+                SDK_USER="$_owner"
+                break
+            fi
+        fi
+    done
+fi
+SDK_USER="${SDK_USER:-$(id -un)}"
 WORK_BASE="${WORK_BASE:-/tmp/rootfs_kit_work}"
 RELEASE_OUT_DIR="${RELEASE_OUT_DIR:-/tmp/rootfs_kit_releases}"
 SDK_KERNEL_GIT_DIR="${SDK_KERNEL_GIT_DIR:-$([[ -n "$SDK_DIR" ]] && echo "${SDK_DIR}/kernel" || echo "")}"
