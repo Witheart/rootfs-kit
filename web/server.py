@@ -397,6 +397,20 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, self.ctx.inspector.get_git_commit_diff(pid, sha=sha, kind=kind, user=user))
                 return
 
+            m = re.match(r"^/api/profiles/([^/]+)/base-branches$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                self._send_json(200, self.ctx.inspector.inspect_repo_base_branches(pid, user=user))
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/base-commits$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                ref = qs.get("ref", [""])[0]
+                limit = int(qs.get("limit", ["40"])[0] or "40")
+                self._send_json(200, self.ctx.inspector.inspect_branch_base_commits(pid, branch_ref=ref, limit=limit, user=user))
+                return
+
             if path == "/api/jobs":
                 limit = max(1, min(int(qs.get("limit", ["50"])[0] or "50"), 500))
                 self._send_json(200, {"jobs": self.ctx.jobs.list_jobs(limit=limit, user=user)})
@@ -629,6 +643,40 @@ class RequestHandler(BaseHTTPRequestHandler):
                 res = self.ctx.inspector.git_create_branch(pid, kind, new_branch, base_ref=base_ref, user=user)
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "git.create_branch", {"profile": pid, "kind": kind, "branch": new_branch, "base": base_ref})
                 self._send_json(201, res)
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/init-base$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                body["profile_id"] = pid
+                job = self.ctx.jobs.create_and_start_init_base_job(body, user)
+                self.ctx.audit.log(
+                    user["username"],
+                    user["role"],
+                    self._client_ip(),
+                    "base.init",
+                    {
+                        "job_id": job.id,
+                        "profile": job.profile_name,
+                        "branch": str(body.get("branch") or ""),
+                        "commit_sha": str(body.get("commit_sha") or "")[:12],
+                        "source_file": str(body.get("source_file") or ""),
+                        "auto_push": bool(body.get("auto_push", False)),
+                    },
+                )
+                self._send_json(201, {"job": job.to_summary()})
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/base-lfs-pull$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                g_user = str(body.get("git_user") or (user.get("preferences") or {}).get("git_push_user") or "")
+                g_pass = str(body.get("git_password") or "")
+                res = self.ctx.inspector.pull_base_lfs(pid, user=user, git_user=g_user, git_password=g_pass)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "base.lfs_pull", {"profile": pid})
+                self._send_json(200, res)
                 return
 
             m = re.match(r"^/api/profiles/([^/]+)/test-board$", path)

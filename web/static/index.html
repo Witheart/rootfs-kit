@@ -226,9 +226,14 @@
                 <!-- 底座配置 (base.conf) 信息条 -->
                 <div id="wiz-base-info-bar" class="subcard mt-12 hidden">
                   <div class="subcard-title">
-                    <span>根文件系统底座 (base.conf)</span>
+                    <div class="inline-action" style="gap:6px">
+                      <span>根文件系统底座 (base.conf)</span>
+                      <span id="wiz-uninit-branches-badge" class="badge badge-warn hidden"></span>
+                    </div>
                     <div class="inline-action" style="gap:6px">
                       <span id="wiz-base-status" class="badge badge-neutral">-</span>
+                      <button type="button" id="btn-pull-base-lfs" class="btn btn-warn btn-xs hidden">拉取底座 LFS</button>
+                      <button type="button" id="btn-open-base-manager" class="btn btn-primary btn-xs">建立/管理分支底座</button>
                       <button type="button" id="btn-edit-base-conf" class="btn btn-secondary btn-xs hidden">更换底座</button>
                     </div>
                   </div>
@@ -745,6 +750,119 @@
           <button type="submit" class="btn btn-primary">创建并切换到新分支</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- 分支底座总览与建立底座模态框 -->
+  <div id="base-manager-modal" class="modal-overlay hidden">
+    <div class="bm-modal-card">
+      <div class="modal-header">
+        <div>
+          <div class="inline-action" style="gap:8px">
+            <span class="badge badge-info">分支底座管理</span>
+            <span id="bm-summary-badges" class="small muted">加载中...</span>
+          </div>
+          <h3 class="mt-4">选择分支与历史提交建立底座 (Git LFS)</h3>
+          <div id="bm-repo-path" class="small mono muted mt-4"></div>
+        </div>
+        <div class="inline-action" style="gap:8px">
+          <button type="button" id="bm-fetch-btn" class="btn btn-secondary btn-sm">拉取远端分支</button>
+          <button type="button" id="bm-close" class="btn btn-ghost btn-sm">关闭</button>
+        </div>
+      </div>
+
+      <div class="bm-body">
+        <!-- 左栏：全部分支底座状态列表 -->
+        <aside class="bm-sidebar">
+          <div class="bm-filter-bar">
+            <div class="bm-filter-tabs">
+              <button type="button" class="bm-tab active" data-filter="all">全部</button>
+              <button type="button" class="bm-tab" data-filter="without">未建底座</button>
+              <button type="button" class="bm-tab" data-filter="with">已建底座</button>
+            </div>
+            <input type="text" id="bm-branch-search" placeholder="搜索分支名..." />
+          </div>
+          <div id="bm-branch-list" class="bm-branch-list"></div>
+        </aside>
+
+        <!-- 右栏：选定分支的提交列表与建底座表单 -->
+        <div class="bm-main">
+          <div id="bm-empty-right" class="bm-empty">请在左侧选择一个分支查看提交历史并建立底座。</div>
+          <div id="bm-right-content" class="bm-right-content hidden">
+            <div class="bm-branch-head">
+              <div>
+                <div class="inline-action" style="gap:8px">
+                  <strong id="bm-sel-branch" class="mono">-</strong>
+                  <span id="bm-sel-status" class="badge badge-neutral">-</span>
+                </div>
+                <div id="bm-sel-base-note" class="small muted mt-4"></div>
+              </div>
+              <span id="bm-dirty-warn" class="badge badge-danger hidden">工作区有未提交改动</span>
+            </div>
+
+            <div class="bm-section-title">1. 选择作为底座来源的提交（自动识别提交中的 .7z / .img / .ext4 / .zst）</div>
+            <div id="bm-commits-list" class="bm-commits-list"></div>
+
+            <div id="bm-multi-file-wrap" class="mt-8 hidden">
+              <label class="field">
+                <span>该提交包含多个候选镜像/归档，请选择要作为底座的文件 *</span>
+                <select id="bm-source-file"></select>
+              </label>
+            </div>
+
+            <div class="bm-section-title mt-12">2. 底座配置与独立提交选项</div>
+            <div class="alert alert-info small">
+              程序将自动：切至目标分支 → 按需拉取该提交的 LFS 文件 → 解压 <code>.7z/.zst</code> 为 ext4 <code>.img</code> 并存入 <code>base/</code> → 自动生成 <code>base.conf</code>、补齐 <code>.gitattributes</code> (Git LFS) 与 <code>exclude.list</code> → 校验 LFS 指针 → 以你的账号身份生成独立提交。
+            </div>
+
+            <div class="grid-2 mt-8">
+              <label class="field">
+                <span>底座说明标签 (BASE_LABEL)</span>
+                <input type="text" id="bm-base-label" placeholder="自动生成，可自定义" />
+              </label>
+              <label class="field">
+                <span>独立提交说明 (Commit Message) *</span>
+                <input type="text" id="bm-commit-msg" placeholder="chore(base): 基于 ... 建立分支底座" />
+              </label>
+            </div>
+
+            <div class="bm-checks mt-8">
+              <label class="inline-check">
+                <input type="checkbox" id="bm-remove-old" checked />
+                <span>建底座后从当前分支移除原归档文件（历史提交仍完整保留）</span>
+              </label>
+              <label class="inline-check">
+                <input type="checkbox" id="bm-auto-push" />
+                <span>提交后自动推送到远端 origin（含 Git LFS 底座文件上传）</span>
+              </label>
+            </div>
+
+            <div id="bm-cred-box" class="subcard mt-8 hidden">
+              <div class="small muted" id="bm-cred-hint">远端拉取 LFS 或推送分支如需要 HTTP 认证，可在此填写凭据（仅本次内存生效，绝不落盘）：</div>
+              <div class="grid-2 mt-6">
+                <label class="field">
+                  <span>Git 用户名</span>
+                  <input type="text" id="bm-git-user" placeholder="例如 yourname" />
+                </label>
+                <label class="field">
+                  <span>Git 密码 / Token</span>
+                  <input type="password" id="bm-git-pass" autocomplete="off" placeholder="免密仓库可留空" />
+                </label>
+              </div>
+            </div>
+
+            <div id="bm-error" class="alert alert-danger mt-8 hidden"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="bm-footer">
+        <div id="bm-footer-hint" class="small muted mono">未选择提交</div>
+        <div class="inline-action" style="gap:8px">
+          <button type="button" id="bm-cancel" class="btn btn-ghost">取消</button>
+          <button type="button" id="bm-submit" class="btn btn-primary" disabled>开始建立底座（后台任务）</button>
+        </div>
+      </div>
     </div>
   </div>
 

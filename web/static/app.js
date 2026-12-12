@@ -1028,7 +1028,7 @@
         if (!bi.exists || !bi.base_image) {
           stBadge.textContent = '未配置 base.conf';
           stBadge.className = 'badge badge-warn';
-          $('wiz-base-detail').textContent = '当前分支尚未配置 base.conf 底座，点击右侧“更换底座”可指定底座镜像。';
+          $('wiz-base-detail').textContent = '当前分支尚未配置 base.conf 底座，可点击“建立/管理分支底座”选择历史提交一键建底座，或点击“更换底座”手动指定。';
         } else if (!bi.file_exists) {
           stBadge.textContent = '底座文件缺失';
           stBadge.className = 'badge badge-danger';
@@ -1036,7 +1036,7 @@
         } else if (bi.is_lfs_pointer) {
           stBadge.textContent = 'LFS 指针未拉取';
           stBadge.className = 'badge badge-danger';
-          $('wiz-base-detail').textContent = `BASE_IMAGE=${bi.base_image}（当前仅为 LFS 指针文件，需先 git lfs pull 或更换为本地 .img 底座）`;
+          $('wiz-base-detail').textContent = `BASE_IMAGE=${bi.base_image}（当前仅为 LFS 指针文件，点击“拉取底座 LFS”即可按需拉取，构建时也会自动拉取）`;
         } else {
           stBadge.textContent = `就绪 (${formatBytes(bi.file_size_bytes)})`;
           stBadge.className = 'badge badge-success';
@@ -1044,9 +1044,13 @@
         }
         const canEditBase = Boolean(p.can_edit || (state.user && state.user.role === 'admin'));
         $('btn-edit-base-conf').classList.toggle('hidden', !canEditBase);
+        $('btn-pull-base-lfs').classList.toggle('hidden', !bi.is_lfs_pointer);
+        $('btn-open-base-manager').classList.toggle('hidden', !canEditBase);
+        loadBaseBranchSummaryBadge(profileId);
         loadRepoGitLog(profileId);
       } else {
         baseBar.classList.add('hidden');
+        $('wiz-uninit-branches-badge').classList.add('hidden');
         $('wiz-git-ref').innerHTML = '<option value="">当前分支最新提交 (HEAD)</option>';
       }
 
@@ -1276,6 +1280,418 @@
     }
   });
 
+  // ---- Branch Base Manager (Inspect all branches' base status & Init Base from Commit) ----
+  let _baseBadgeSeq = 0;
+  async function loadBaseBranchSummaryBadge(profileId) {
+    const seq = ++_baseBadgeSeq;
+    const badge = $('wiz-uninit-branches-badge');
+    badge.classList.add('hidden');
+    try {
+      const res = await api(`/api/profiles/${encodeURIComponent(profileId)}/base-branches`);
+      if (seq !== _baseBadgeSeq) return;
+      if (res.without_base > 0) {
+        badge.textContent = `${res.without_base}/${res.total} 分支未建底座`;
+        badge.className = 'badge badge-warn';
+      } else if (res.total > 0) {
+        badge.textContent = `全部 ${res.total} 分支已建底座`;
+        badge.className = 'badge badge-success';
+      }
+    } catch (_) {
+      // ignore badge fetch errors
+    }
+  }
+
+  $('btn-pull-base-lfs').addEventListener('click', async () => {
+    const pid = $('wiz-profile').value;
+    if (!pid) return;
+    showToast('正在按需拉取当前分支底座 Git LFS 真实文件...');
+    try {
+      await api(`/api/profiles/${encodeURIComponent(pid)}/base-lfs-pull`, { method: 'POST', body: {} });
+      showToast('底座 LFS 文件已拉取就绪');
+      await loadWizardProfileDetail(pid);
+    } catch (err) {
+      if (confirm(`免密拉取底座 LFS 失败：\n${err.message}\n\n是否临时输入 HTTPS 凭据重试？（密码仅内存生效绝不保存）`)) {
+        const gUser = prompt('请输入 Git 用户名（留空按个人偏好或 URL 默认）：', (state.user && state.user.preferences && state.user.preferences.git_push_user) || '');
+        if (gUser === null) return;
+        const gPass = prompt('请输入 Git 密码 / Token：');
+        if (!gPass) return;
+        try {
+          await api(`/api/profiles/${encodeURIComponent(pid)}/base-lfs-pull`, {
+            method: 'POST',
+            body: { git_user: gUser.trim(), git_password: gPass },
+          });
+          showToast('底座 LFS 文件已拉取就绪');
+          await loadWizardProfileDetail(pid);
+        } catch (err2) {
+          showToast(err2.message, 'err');
+        }
+      }
+    }
+  });
+
+  const bmState = {
+    profileId: '',
+    data: null,
+    filter: 'all',
+    search: '',
+    selectedBranch: null,
+    commits: [],
+    selectedCommit: null,
+    selectedFile: '',
+    commitSeq: 0,
+  };
+
+  function bmUpdateCredVisibility() {
+    const autoPush = $('bm-auto-push').checked;
+    let needsLfsFetch = false;
+    if (bmState.selectedCommit && bmState.selectedFile) {
+      const cand = (bmState.selectedCommit.candidates || []).find((c) => c.path === bmState.selectedFile);
+      if (cand && cand.is_lfs && !cand.cached_locally) {
+        needsLfsFetch = true;
+      }
+    }
+    const show = autoPush || needsLfsFetch;
+    $('bm-cred-box').classList.toggle('hidden', !show);
+    if (show) {
+      const reasons = [];
+      if (needsLfsFetch) reasons.push('该提交的 LFS 源文件尚未缓存到本地，需从远端拉取');
+      if (autoPush) reasons.push('已勾选自动推送到远端 origin');
+      $('bm-cred-hint').textContent = `${reasons.join('，且')}；若远端需要 HTTP 认证请填写凭据（仅本次内存生效，绝不落盘）：`;
+    }
+  }
+
+  function bmUpdateFooterAndSubmit() {
+    const btn = $('bm-submit');
+    const hint = $('bm-footer-hint');
+    const author = state.user && state.user.git_name && state.user.git_email
+      ? `${state.user.git_name} <${state.user.git_email}>`
+      : '未配置 Git 身份';
+    if (!bmState.selectedBranch || !bmState.selectedCommit || !bmState.selectedFile) {
+      btn.disabled = true;
+      hint.textContent = `提交身份: ${author} · 请先在右侧选择包含可用镜像/归档的提交`;
+      return;
+    }
+    if (bmState.data && bmState.data.dirty_count > 0) {
+      btn.disabled = true;
+      hint.textContent = `数据仓存在 ${bmState.data.dirty_count} 项未提交改动，请先清理工作区再建立底座`;
+      return;
+    }
+    btn.disabled = false;
+    hint.textContent = `提交身份: ${author} · 目标: ${bmState.selectedBranch.name} ← ${bmState.selectedCommit.short_sha}:${bmState.selectedFile}`;
+  }
+
+  function bmRenderBranchList() {
+    const listEl = $('bm-branch-list');
+    const branches = (bmState.data && bmState.data.branches) || [];
+    const q = (bmState.search || '').trim().toLowerCase();
+    const filtered = branches.filter((b) => {
+      if (bmState.filter === 'without' && b.has_base) return false;
+      if (bmState.filter === 'with' && !b.has_base) return false;
+      if (q && !b.name.toLowerCase().includes(q) && !(b.subject || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    if (!filtered.length) {
+      listEl.innerHTML = '<div class="muted small" style="padding:14px;text-align:center">当前筛选条件下没有匹配的分支。</div>';
+      return;
+    }
+
+    listEl.innerHTML = filtered.map((b) => {
+      const isAct = bmState.selectedBranch && bmState.selectedBranch.name === b.name;
+      const statusBadge = b.has_base
+        ? '<span class="badge badge-success">已建底座</span>'
+        : '<span class="badge badge-warn">未建底座</span>';
+      const curTag = b.is_current ? '<span class="badge badge-info">当前</span>' : '';
+      const locTag = b.has_local ? '' : '<span class="badge badge-neutral">仅远端</span>';
+      const subLine = b.has_base
+        ? `BASE_IMAGE: ${b.base_image}`
+        : (b.candidate_files && b.candidate_files.length
+          ? `发现归档: ${b.candidate_files[0]}`
+          : '分支最新提交未发现直接归档（可查看历史提交）');
+      return `
+        <div class="bm-branch-item ${isAct ? 'active' : ''}" data-branch="${escHtml(b.name)}">
+          <div class="bm-branch-top">
+            <span class="bm-branch-name" title="${escHtml(b.name)}">${escHtml(b.name)}</span>
+            ${statusBadge}
+          </div>
+          <div class="inline-action" style="gap:4px;flex-wrap:wrap">
+            ${curTag}${locTag}
+            <span class="small mono muted">${escHtml(b.commit)} · ${escHtml(b.date)}</span>
+          </div>
+          <div class="small muted mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(subLine)}">${escHtml(subLine)}</div>
+        </div>`;
+    }).join('');
+
+    listEl.querySelectorAll('.bm-branch-item').forEach((el) => {
+      el.addEventListener('click', () => {
+        const b = branches.find((x) => x.name === el.dataset.branch);
+        if (b) bmSelectBranch(b);
+      });
+    });
+  }
+
+  function bmApplySelectedCommitAndFile(commit, filePath) {
+    bmState.selectedCommit = commit;
+    bmState.selectedFile = filePath || '';
+    const branch = bmState.selectedBranch;
+    const baseName = filePath ? filePath.split('/').pop() : '';
+    if (branch && commit && filePath) {
+      $('bm-base-label').value = `${branch.name} @ ${commit.short_sha} (${baseName})`;
+      $('bm-commit-msg').value = `chore(base): 基于 ${commit.short_sha} (${baseName}) 建立分支底座`;
+      const lower = baseName.toLowerCase();
+      $('bm-remove-old').checked = lower.endsWith('.7z') || lower.endsWith('.zst');
+    }
+    bmRenderCommitsList();
+    bmUpdateCredVisibility();
+    bmUpdateFooterAndSubmit();
+  }
+
+  function bmRenderCommitsList() {
+    const wrap = $('bm-commits-list');
+    const commits = bmState.commits || [];
+    if (!commits.length) {
+      wrap.innerHTML = '<div class="muted small" style="padding:12px">该分支暂无提交记录。</div>';
+      $('bm-multi-file-wrap').classList.add('hidden');
+      return;
+    }
+
+    wrap.innerHTML = commits.map((c) => {
+      const cands = c.candidates || [];
+      const selectable = cands.length > 0;
+      const isAct = bmState.selectedCommit && bmState.selectedCommit.sha === c.sha;
+      const dt = (c.date || '').slice(0, 16);
+      const chips = selectable
+        ? cands.map((f) => {
+            const szText = f.size_bytes > 0 ? formatBytes(f.size_bytes) : '未知大小';
+            const lfsChip = f.is_lfs
+              ? (f.cached_locally
+                ? `<span class="badge badge-success">LFS ${szText} · 已缓存</span>`
+                : `<span class="badge badge-warn">LFS ${szText} · 需拉取</span>`)
+              : `<span class="badge badge-neutral">普通文件 ${szText}</span>`;
+            return `<span class="mono small">${escHtml(f.path)}</span> ${lfsChip}`;
+          }).join(' ')
+        : '<span class="small muted">该提交不含可用 .7z / .img / .ext4 根文件系统归档</span>';
+      const baseTag = c.has_base_conf ? '<span class="badge badge-info">已有 base.conf</span>' : '';
+      return `
+        <div class="bm-commit-item ${selectable ? '' : 'disabled'} ${isAct ? 'active' : ''}" data-sha="${escHtml(c.sha)}">
+          <div class="bm-commit-top">
+            <div class="inline-action" style="gap:6px;min-width:0">
+              <strong class="mono">${escHtml(c.short_sha)}</strong>
+              <span class="small muted">${escHtml(dt)} · ${escHtml(c.author_name)}</span>
+              ${baseTag}
+            </div>
+          </div>
+          <div class="small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(c.subject)}">${escHtml(c.subject)}</div>
+          <div class="bm-cand-chips">${chips}</div>
+        </div>`;
+    }).join('');
+
+    wrap.querySelectorAll('.bm-commit-item:not(.disabled)').forEach((el) => {
+      el.addEventListener('click', () => {
+        const c = commits.find((x) => x.sha === el.dataset.sha);
+        if (!c || !c.candidates || !c.candidates.length) return;
+        bmApplySelectedCommitAndFile(c, c.candidates[0].path);
+      });
+    });
+
+    // Multi-file selector if selected commit has >1 candidate
+    const multiWrap = $('bm-multi-file-wrap');
+    const selFile = $('bm-source-file');
+    if (bmState.selectedCommit && (bmState.selectedCommit.candidates || []).length > 1) {
+      selFile.innerHTML = bmState.selectedCommit.candidates.map((f) => {
+        const tag = f.is_lfs ? (f.cached_locally ? 'LFS 已缓存' : 'LFS 需拉取') : '普通文件';
+        return `<option value="${escHtml(f.path)}">${escHtml(f.path)} (${formatBytes(f.size_bytes)} · ${tag})</option>`;
+      }).join('');
+      selFile.value = bmState.selectedFile;
+      multiWrap.classList.remove('hidden');
+    } else {
+      multiWrap.classList.add('hidden');
+    }
+  }
+
+  $('bm-source-file').addEventListener('change', () => {
+    if (bmState.selectedCommit) {
+      bmApplySelectedCommitAndFile(bmState.selectedCommit, $('bm-source-file').value);
+    }
+  });
+  $('bm-auto-push').addEventListener('change', bmUpdateCredVisibility);
+
+  async function bmSelectBranch(branch) {
+    bmState.selectedBranch = branch;
+    bmState.selectedCommit = null;
+    bmState.selectedFile = '';
+    bmState.commits = [];
+    bmRenderBranchList();
+
+    $('bm-empty-right').classList.add('hidden');
+    $('bm-right-content').classList.remove('hidden');
+    $('bm-error').classList.add('hidden');
+    $('bm-sel-branch').textContent = branch.name;
+    const stEl = $('bm-sel-status');
+    if (branch.has_base) {
+      stEl.textContent = '已建底座';
+      stEl.className = 'badge badge-success';
+      $('bm-sel-base-note').textContent = `当前底座: ${branch.base_image}${branch.base_label ? ` (${branch.base_label})` : ''} — 重新选择提交将生成新的独立提交覆盖 base.conf。`;
+    } else {
+      stEl.textContent = '未建底座';
+      stEl.className = 'badge badge-warn';
+      $('bm-sel-base-note').textContent = '该分支尚未建立底座，请在下方任选一个包含根文件系统镜像/归档的历史提交，程序将自动完成解压、LFS 规范化与独立提交。';
+    }
+    const dirty = bmState.data ? bmState.data.dirty_count : 0;
+    $('bm-dirty-warn').classList.toggle('hidden', dirty <= 0);
+    if (dirty > 0) {
+      $('bm-dirty-warn').textContent = `数据仓工作区有 ${dirty} 项未提交改动`;
+    }
+
+    $('bm-commits-list').innerHTML = '<div class="muted small" style="padding:12px">正在扫描该分支历史提交与 LFS 镜像信息...</div>';
+    bmUpdateFooterAndSubmit();
+
+    const seq = ++bmState.commitSeq;
+    try {
+      const res = await api(`/api/profiles/${encodeURIComponent(bmState.profileId)}/base-commits?ref=${encodeURIComponent(branch.ref)}&limit=40`);
+      if (seq !== bmState.commitSeq) return;
+      bmState.commits = res.commits || [];
+      const firstValid = bmState.commits.find((c) => c.candidates && c.candidates.length > 0);
+      if (firstValid) {
+        bmApplySelectedCommitAndFile(firstValid, firstValid.candidates[0].path);
+      } else {
+        bmRenderCommitsList();
+        bmUpdateCredVisibility();
+        bmUpdateFooterAndSubmit();
+      }
+    } catch (err) {
+      if (seq !== bmState.commitSeq) return;
+      $('bm-commits-list').innerHTML = `<div class="alert alert-danger small">${escHtml(err.message)}</div>`;
+      bmUpdateFooterAndSubmit();
+    }
+  }
+
+  async function openBaseManagerModal() {
+    const pid = $('wiz-profile').value;
+    if (!pid) return;
+    bmState.profileId = pid;
+    bmState.data = null;
+    bmState.selectedBranch = null;
+    bmState.selectedCommit = null;
+    bmState.selectedFile = '';
+    bmState.commits = [];
+    bmState.filter = 'all';
+    bmState.search = '';
+    $('bm-branch-search').value = '';
+    $('bm-git-user').value = (state.user && state.user.preferences && state.user.preferences.git_push_user) || '';
+    $('bm-git-pass').value = '';
+    $('bm-auto-push').checked = false;
+    $('bm-error').classList.add('hidden');
+    document.querySelectorAll('.bm-tab').forEach((t) => t.classList.toggle('active', t.dataset.filter === 'all'));
+    $('bm-summary-badges').textContent = '正在扫描所有分支...';
+    $('bm-repo-path').textContent = '';
+    $('bm-branch-list').innerHTML = '<div class="muted small" style="padding:14px">正在读取仓库所有分支的底座状态...</div>';
+    $('bm-empty-right').classList.remove('hidden');
+    $('bm-right-content').classList.add('hidden');
+    bmUpdateFooterAndSubmit();
+    $('base-manager-modal').classList.remove('hidden');
+
+    try {
+      const res = await api(`/api/profiles/${encodeURIComponent(pid)}/base-branches`);
+      bmState.data = res;
+      $('bm-repo-path').textContent = `ROOTFS 数据仓: ${res.repo_dir}（当前分支: ${res.current_branch}）`;
+      $('bm-summary-badges').innerHTML =
+        `共 <strong>${res.total}</strong> 个分支 · <span class="badge badge-success">已建底座 ${res.with_base}</span> <span class="badge badge-warn">未建底座 ${res.without_base}</span>`;
+      const tabs = document.querySelectorAll('.bm-tab');
+      tabs.forEach((t) => {
+        if (t.dataset.filter === 'all') t.textContent = `全部 (${res.total})`;
+        if (t.dataset.filter === 'without') t.textContent = `未建底座 (${res.without_base})`;
+        if (t.dataset.filter === 'with') t.textContent = `已建底座 (${res.with_base})`;
+      });
+      bmRenderBranchList();
+      const firstUninit = (res.branches || []).find((b) => !b.has_base);
+      const defaultBranch = firstUninit || (res.branches || [])[0];
+      if (defaultBranch) {
+        bmSelectBranch(defaultBranch);
+      }
+    } catch (err) {
+      $('bm-branch-list').innerHTML = `<div class="alert alert-danger small">${escHtml(err.message)}</div>`;
+    }
+  }
+
+  $('btn-open-base-manager').addEventListener('click', openBaseManagerModal);
+  $('bm-close').addEventListener('click', () => $('base-manager-modal').classList.add('hidden'));
+  $('bm-cancel').addEventListener('click', () => $('base-manager-modal').classList.add('hidden'));
+
+  document.querySelectorAll('.bm-tab').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      bmState.filter = tab.dataset.filter;
+      document.querySelectorAll('.bm-tab').forEach((t) => t.classList.toggle('active', t === tab));
+      bmRenderBranchList();
+    });
+  });
+  $('bm-branch-search').addEventListener('input', () => {
+    bmState.search = $('bm-branch-search').value;
+    bmRenderBranchList();
+  });
+
+  $('bm-fetch-btn').addEventListener('click', async () => {
+    if (!bmState.profileId) return;
+    await doGitFetch('repo');
+    await openBaseManagerModal();
+  });
+
+  $('bm-submit').addEventListener('click', async () => {
+    const errEl = $('bm-error');
+    errEl.classList.add('hidden');
+    if (!bmState.selectedBranch || !bmState.selectedCommit || !bmState.selectedFile) {
+      errEl.textContent = '请先选择目标分支与包含有效镜像/归档的提交。';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    const branch = bmState.selectedBranch.name;
+    const sha = bmState.selectedCommit.sha;
+    const srcFile = bmState.selectedFile;
+    const commitMsg = $('bm-commit-msg').value.trim();
+    if (!commitMsg) {
+      errEl.textContent = '请填写独立提交说明。';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    const autoPush = $('bm-auto-push').checked;
+    const confirmLines = [
+      `即将为分支 "${branch}" 建立底座并生成独立 Git 提交：`,
+      `• 来源提交: ${bmState.selectedCommit.short_sha} (${srcFile})`,
+      `• 自动处理: 按需拉取 LFS → 解压校验 ext4 → 存入 base/ → 写 base.conf & .gitattributes`,
+      `• 移除旧归档: ${$('bm-remove-old').checked ? '是（历史提交仍完整保留）' : '否（保留原文件）'}`,
+      `• 自动推送远端: ${autoPush ? '是（含 Git LFS 上传）' : '否（仅提交到本地分支）'}`,
+      ``,
+      `确定立即启动后台任务吗？`,
+    ];
+    if (!confirm(confirmLines.join('\n'))) return;
+
+    $('bm-submit').disabled = true;
+    try {
+      const res = await api(`/api/profiles/${encodeURIComponent(bmState.profileId)}/init-base`, {
+        method: 'POST',
+        body: {
+          branch,
+          commit_sha: sha,
+          source_file: srcFile,
+          base_label: $('bm-base-label').value.trim(),
+          remove_old_archive: $('bm-remove-old').checked,
+          commit_msg: commitMsg,
+          auto_push: autoPush,
+          git_user: $('bm-git-user').value.trim(),
+          git_password: $('bm-git-pass').value,
+        },
+      });
+      $('bm-git-pass').value = '';
+      $('base-manager-modal').classList.add('hidden');
+      showToast(`已启动建底座任务 #${res.job.id} (${branch})`);
+      switchView('jobs', res.job.id);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+      bmUpdateFooterAndSubmit();
+    }
+  });
+
   $('btn-test-board').addEventListener('click', async () => {
     const pid = $('wiz-profile').value || 'default';
     const host = $('wiz-board-host').value.trim();
@@ -1363,6 +1779,14 @@
     }
   }
 
+  function formatJobMode(mode) {
+    if (mode === 'board') return '开发板直拉';
+    if (mode === 'board-img') return '本地镜像导入';
+    if (mode === 'from-git') return 'Git 离线还原';
+    if (mode === 'init-base') return '建立分支底座';
+    return mode || '-';
+  }
+
   function renderJobsList() {
     const el = $('jobs-list');
     el.innerHTML = state.jobs.length
@@ -1372,7 +1796,7 @@
             <strong>${escHtml(j.profile_name)}</strong>
             ${statusBadgeHtml(j.status)}
           </div>
-          <div class="small muted mt-4">${escHtml(j.mode)}${j.dry_run ? ' · 预检' : ''} · ${escHtml(j.operator_display)}</div>
+          <div class="small muted mt-4">${escHtml(formatJobMode(j.mode))}${j.dry_run ? ' · 预检' : ''} · ${escHtml(j.operator_display)}</div>
           <div class="small mt-4" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(j.commit_msg)}</div>
           <div class="mono small muted mt-4">${escHtml(j.id)}</div>
         </div>`).join('')
@@ -1394,7 +1818,7 @@
     if (!job) return;
     $('job-empty-state').classList.add('hidden');
     $('job-detail-wrap').classList.remove('hidden');
-    $('jd-title').textContent = `${job.profile_name} · ${job.mode}${job.dry_run ? ' (预检)' : ''}`;
+    $('jd-title').textContent = `${job.profile_name} · ${formatJobMode(job.mode)}${job.dry_run ? ' (预检)' : ''}`;
     $('jd-status-badge').outerHTML = statusBadgeHtml(job.status).replace('<span ', '<span id="jd-status-badge" ');
     $('jd-meta').textContent =
       `ID: ${job.id} | 操作人: ${job.operator_display} | Git 提交人: ${job.git_author || '未涉及/仓库本地'} | 开始: ${(job.created_at || '').replace('T', ' ')}`;
@@ -1423,10 +1847,14 @@
       $('prompt-modal').classList.add('hidden');
     }
 
-    // Archive banner
+    // Archive or Base Init Result banner
     const ab = $('jd-archive-banner');
     if (job.archive_info && job.archive_info.dir) {
       ab.innerHTML = `✓ 已生成发布归档：<code>${escHtml(job.archive_info.dir)}</code> <button class="btn btn-secondary btn-xs" style="margin-left:10px" onclick="window._gotoArchives()">前往下载</button>`;
+      ab.classList.remove('hidden');
+    } else if (job.base_init_result && job.base_init_result.base_image) {
+      const br = job.base_init_result;
+      ab.innerHTML = `✓ 分支 <code>${escHtml(br.branch)}</code> 底座建立完成：<code>${escHtml(br.base_image)}</code> · 独立提交 <code>${escHtml(br.commit)}</code> · ${br.pushed ? '已推送至 origin' : '已提交至本地分支'} <button class="btn btn-secondary btn-xs" style="margin-left:10px" onclick="window._gotoWizard()">返回发布向导</button>`;
       ab.classList.remove('hidden');
     } else {
       ab.classList.add('hidden');
@@ -1453,6 +1881,7 @@
   }
 
   window._gotoArchives = () => switchView('archives');
+  window._gotoWizard = () => switchView('wizard');
 
   function renderTerminalText() {
     const filter = ($('term-filter').value || '').trim().toLowerCase();
@@ -1585,6 +2014,14 @@
       const payload = JSON.parse(e.data);
       if (state.selectedJob) {
         state.selectedJob.diff_summary = payload;
+        renderJobDetailHeader(state.selectedJob);
+      }
+    });
+
+    es.addEventListener('base_init_result', (e) => {
+      const payload = JSON.parse(e.data);
+      if (state.selectedJob) {
+        state.selectedJob.base_init_result = payload;
         renderJobDetailHeader(state.selectedJob);
       }
     });

@@ -1582,6 +1582,11 @@ else
         fi
     fi
     [[ -e "$BASE_PATH" ]] || { echo "错误: 底座不存在: $BASE_PATH" >&2; exit 1; }
+    if [[ -f "${SCRIPT_DIR}/lib_lfs.sh" ]]; then
+        # shellcheck source=lib_lfs.sh
+        source "${SCRIPT_DIR}/lib_lfs.sh"
+        rk_ensure_lfs_file "$EFFECTIVE_REPO" "$BASE_PATH" "$SDK_USER"
+    fi
     echo "[Step 2] 从数据仓 (${EFFECTIVE_REPO}${GIT_REF:+ @ ${GIT_REF}}) 还原 rootfs..."
     BASE_DIR="$(prepare_source "$BASE_PATH" "base")"
     rsync -aHAXx "${BASE_DIR}/" "${STAGE_DIR}/"
@@ -1621,7 +1626,7 @@ if [[ $FROM_GIT -eq 0 && $NO_EXTRACT -eq 0 ]]; then
     if [[ -n "$BASE_INPUT" ]]; then
         EXTRACT_ARGS+=(-b "$BASE_INPUT")
     fi
-    bash "${SCRIPT_DIR}/extract_diff.sh" "${EXTRACT_ARGS[@]}" "$STAGE_DIR"
+    SDK_USER="$SDK_USER" bash "${SCRIPT_DIR}/extract_diff.sh" "${EXTRACT_ARGS[@]}" "$STAGE_DIR"
     chown -R "${SDK_USER}:${SDK_USER}" "${REPO_DIR}/overlay" "${REPO_DIR}/meta" 2>/dev/null || true
     ensure_overlay_lfs_rules
     if [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then

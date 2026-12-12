@@ -525,8 +525,86 @@ tr:hover td { background: rgba(255,255,255,0.02); }
 .path-input-group { display: flex; gap: 6px; align-items: center; }
 .path-input-group input { flex: 1; min-width: 0; }
 
+/* Branch Base Manager Modal (fixed dimensions, dual-pane internal scroll) */
+.bm-modal-card {
+  width: min(1080px, 95vw); height: min(760px, 90vh);
+  background: var(--bg-card); border: 1px solid var(--border-hi);
+  border-radius: 12px; box-shadow: 0 24px 64px rgba(0,0,0,0.72);
+  display: flex; flex-direction: column; overflow: hidden;
+}
+.bm-body {
+  flex: 1; min-height: 0;
+  display: grid;
+  grid-template-columns: 340px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
+}
+.bm-sidebar {
+  background: var(--bg-elev); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden;
+}
+.bm-filter-bar {
+  padding: 10px; border-bottom: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 8px; flex-shrink: 0;
+}
+.bm-filter-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+.bm-tab {
+  padding: 5px 6px; font-size: 12px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--bg-sub); color: var(--muted);
+  cursor: pointer; text-align: center;
+}
+.bm-tab:hover { color: var(--text); border-color: var(--border-hi); }
+.bm-tab.active { background: rgba(59,130,246,0.18); border-color: var(--primary); color: #fff; font-weight: 600; }
+.bm-branch-list {
+  flex: 1; min-height: 0; overflow-y: auto;
+  padding: 8px; display: flex; flex-direction: column; gap: 6px;
+}
+.bm-branch-item {
+  padding: 9px 10px; border-radius: 8px;
+  background: var(--bg-sub); border: 1px solid var(--border);
+  cursor: pointer; display: flex; flex-direction: column; gap: 4px; flex-shrink: 0;
+}
+.bm-branch-item:hover { border-color: var(--border-hi); background: rgba(255,255,255,0.03); }
+.bm-branch-item.active { border-color: var(--primary); background: rgba(59,130,246,0.15); }
+.bm-branch-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.bm-branch-name { font-family: var(--mono); font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bm-main {
+  display: flex; flex-direction: column; min-height: 0; height: 100%; overflow-y: auto;
+  padding: 14px 18px;
+}
+.bm-empty { margin: auto; color: var(--muted); font-size: 14px; text-align: center; }
+.bm-right-content { display: flex; flex-direction: column; }
+.bm-branch-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  padding-bottom: 10px; border-bottom: 1px solid var(--border); margin-bottom: 10px;
+}
+.bm-section-title { font-size: 12.5px; font-weight: 600; color: #cbd5e1; margin-bottom: 6px; }
+.bm-commits-list {
+  max-height: 225px; overflow-y: auto;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--bg-sub);
+  padding: 6px; display: flex; flex-direction: column; gap: 5px;
+}
+.bm-commit-item {
+  padding: 8px 10px; border-radius: 6px; border: 1px solid transparent;
+  background: rgba(255,255,255,0.02); cursor: pointer;
+  display: flex; flex-direction: column; gap: 4px; flex-shrink: 0;
+}
+.bm-commit-item:hover { border-color: var(--border-hi); background: rgba(255,255,255,0.04); }
+.bm-commit-item.active { border-color: var(--primary); background: rgba(59,130,246,0.16); }
+.bm-commit-item.disabled { opacity: 0.48; cursor: not-allowed; }
+.bm-commit-item.disabled:hover { border-color: transparent; background: rgba(255,255,255,0.02); }
+.bm-commit-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.bm-cand-chips { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.bm-checks { display: flex; flex-direction: column; gap: 6px; }
+.bm-footer {
+  padding: 12px 18px; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; background: var(--bg-elev); flex-shrink: 0;
+}
+.mt-6 { margin-top: 6px; }
+
 @media (max-width: 1024px) {
-  .grid-3, .grid-2, .mode-tabs, .jobs-split, .cfg-split, .fs-body { grid-template-columns: 1fr; }
+  .grid-3, .grid-2, .mode-tabs, .jobs-split, .cfg-split, .fs-body, .bm-body { grid-template-columns: 1fr; }
   .sidebar { width: 200px; }
 }
 @media (max-width: 760px) {

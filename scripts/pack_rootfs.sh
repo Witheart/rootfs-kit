@@ -180,6 +180,12 @@ else
     fi
     [[ -e "$BASE_PATH" ]] || { echo "错误: 底座不存在: $BASE_PATH" >&2; exit 1; }
 
+    if [[ -f "${SCRIPT_DIR}/lib_lfs.sh" ]]; then
+        # shellcheck source=lib_lfs.sh
+        source "${SCRIPT_DIR}/lib_lfs.sh"
+        rk_ensure_lfs_file "$REPO_DIR" "$BASE_PATH" "${SDK_USER:-${SUDO_USER:-}}"
+    fi
+
     if [[ $USE_DEFAULT_BASE -eq 1 && -n "${BASE_SHA256:-}" && -f "$BASE_PATH" ]]; then
         echo "正在校验底座 SHA-256..."
         ACTUAL_SHA256="$(sha256sum "$BASE_PATH" | awk '{print $1}')"

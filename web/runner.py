@@ -6,6 +6,7 @@ import json
 import os
 import pty
 import queue
+import re
 import select
 import shlex
 import shutil
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .auth import chown_to_invoker, now_iso
-from .inspector import Inspector, chown_to_user, probe_resource_lock
+from .inspector import Inspector, can_edit_profile, chown_to_user, probe_resource_lock
 
 EVENT_MARKER = "@@RK_EVENT@@"
 
@@ -41,6 +42,12 @@ STAGE_LABELS = {
     "sdk_updateimg": "生成全量 update.img",
     "sdk_post_updateimg": "SDK 后置钩子",
     "archive": "发布归档与校验",
+    "base_init_check": "检查分支与数据仓锁",
+    "base_fetch_lfs": "拉取来源提交 (Git LFS)",
+    "base_extract": "解压镜像与 ext4 校验",
+    "base_write_config": "写入 base.conf 与 LFS 规则",
+    "base_git_commit": "Git LFS 校验与独立提交",
+    "base_git_push": "推送分支与 LFS 到远端",
     "done": "已完成",
 }
 
@@ -87,6 +94,7 @@ class Job:
         self.pending_prompt: Optional[Dict[str, Any]] = None
         self.archive_info: Optional[Dict[str, Any]] = None
         self.diff_summary: Optional[Dict[str, Any]] = None
+        self.base_init_result: Optional[Dict[str, Any]] = None
         self.cancel_requested = False
 
         self._lock = threading.Lock()
@@ -123,6 +131,7 @@ class Job:
                 "pending_prompt": self.pending_prompt,
                 "archive_info": self.archive_info,
                 "diff_summary": self.diff_summary,
+                "base_init_result": self.base_init_result,
                 "has_log": self.log_path.is_file() or bool(self._log_chunks),
             }
 
@@ -162,6 +171,7 @@ class Job:
                 "pending_prompt": self.pending_prompt,
                 "archive_info": self.archive_info,
                 "diff_summary": self.diff_summary,
+                "base_init_result": self.base_init_result,
             }
             if self._log_chunks:
                 log_text = "".join(self._log_chunks)
@@ -262,6 +272,15 @@ class Job:
                     "samples": list(payload.get("samples", [])),
                 }
                 self._broadcast_locked({"event": "diff_summary", "data": self.diff_summary})
+            elif etype == "base_init_result":
+                self.base_init_result = {
+                    "branch": str(payload.get("branch", "")),
+                    "base_image": str(payload.get("base_image", "")),
+                    "base_sha256": str(payload.get("base_sha256", "")),
+                    "commit": str(payload.get("commit", "")),
+                    "pushed": bool(payload.get("pushed", False)),
+                }
+                self._broadcast_locked({"event": "base_init_result", "data": self.base_init_result})
             elif etype == "cancelled":
                 self.cancel_requested = True
 
@@ -714,6 +733,178 @@ class JobManager:
             profile_visibility=prof.get("visibility", "public"),
             profile_owner=prof.get("owner", ""),
         )
+
+        with self._lock:
+            self._jobs[job_id] = job
+            self._history_order.append(job_id)
+        self._persist_job(job)
+
+        env = dict(os.environ)
+        env["ROOTFS_KIT_WEB_EVENTS"] = "1"
+        env["TERM"] = "xterm-256color"
+        if askpass_path:
+            env["ROOTFS_KIT_GIT_ASKPASS"] = str(askpass_path)
+
+        t = threading.Thread(
+            target=self._run_job_thread,
+            args=(job, argv, env, secret_dir),
+            daemon=True,
+        )
+        t.start()
+        return job
+
+    def create_and_start_init_base_job(self, params: Dict[str, Any], user: Dict[str, Any]) -> Job:
+        profile_id = str(params.get("profile_id") or "").strip()
+        if not profile_id:
+            raise ValueError("必须指定 profile_id")
+        prof = self.inspector.get_profile(profile_id, user=user)
+        if not (can_edit_profile(prof, user) or user.get("role") == "admin"):
+            raise PermissionError("无权为该 Profile 关联的数据仓建立分支底座")
+
+        repo_dir = prof.get("ROOTFS_REPO", "")
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError("该 Profile 未配置有效的 ROOTFS_REPO 目录")
+
+        branch = str(params.get("branch") or "").strip()
+        commit_sha = str(params.get("commit_sha") or "").strip()
+        source_file = str(params.get("source_file") or "").strip()
+        base_label = str(params.get("base_label") or "").strip()
+        fs_label = str(params.get("fs_label") or "rootfs").strip() or "rootfs"
+        extra_space_mb = str(params.get("extra_space_mb") or "256").strip() or "256"
+        remove_old_archive = bool(params.get("remove_old_archive", True))
+        commit_msg = str(params.get("commit_msg") or "").strip()
+        auto_push = bool(params.get("auto_push", False))
+        dry_run = bool(params.get("dry_run", False))
+
+        if not branch or not re.match(r"^[A-Za-z0-9._/-]+$", branch) or ".." in branch or branch.startswith("/") or branch.endswith("/") or branch.startswith("-"):
+            raise ValueError("非法的分支名")
+        if not commit_sha or not re.match(r"^[0-9a-fA-F]{7,40}$", commit_sha):
+            raise ValueError("非法的提交 SHA")
+        if not source_file or source_file.startswith("/") or ".." in source_file or any(c in source_file for c in ("\n", "\r", "\x00")):
+            raise ValueError("非法的源镜像/归档路径")
+        if not extra_space_mb.isdigit():
+            raise ValueError("EXTRA_SPACE_MB 必须为非负整数")
+        if any(c in fs_label for c in ("\n", "\r", "`", "$", '"')):
+            raise ValueError("卷标 (FS_LABEL) 含非法字符")
+        if any(c in base_label for c in ("\n", "\r", "`", "$")):
+            raise ValueError("底座说明标签含非法字符")
+
+        if not commit_msg:
+            commit_msg = f"chore(base): 基于 {commit_sha[:7]} ({os.path.basename(source_file)}) 建立分支底座"
+
+        git_author_name = str(params.get("git_author_name") or user.get("git_name") or "").strip()
+        git_author_email = str(params.get("git_author_email") or user.get("git_email") or "").strip()
+        if not git_author_name or not git_author_email:
+            raise ValueError("当前登录账号未设置完整的 Git 姓名与邮箱，请先在“个人偏好设置”中完善 Git 身份。")
+        git_author_display = f"{git_author_name} <{git_author_email}>"
+
+        if not dry_run:
+            lk = probe_resource_lock("repo", repo_dir)
+            if lk:
+                raise RuntimeError(
+                    f"根文件系统仓库 ({repo_dir}) 正被并发任务占用 (用户={lk.get('USER', '?')}, 阶段={lk.get('STAGE', '?')}, PID={lk.get('PID', '?')})，禁止并发读写同一仓库！"
+                )
+
+        git_user = str(params.get("git_user") or (user.get("preferences") or {}).get("git_push_user") or "").strip()
+        git_password = str(params.get("git_password") or "")
+
+        secret_dir = Path(tempfile.mkdtemp(prefix="rk_web_sec_", dir="/tmp"))
+        os.chmod(str(secret_dir), 0o700)
+        askpass_path: Optional[Path] = None
+        try:
+            if git_password:
+                os.chmod(str(secret_dir), 0o711)
+                askpass_path = secret_dir / "git_askpass.sh"
+                u_q = shlex.quote(git_user)
+                p_q = shlex.quote(git_password)
+                askpass_path.write_text(
+                    "#!/bin/bash\n"
+                    "case \"$1\" in\n"
+                    f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
+                    f"  *) printf '%s\\n' {p_q} ;;\n"
+                    "esac\n",
+                    encoding="utf-8",
+                )
+                os.chmod(str(askpass_path), 0o700)
+                chown_to_user(askpass_path, prof["SDK_USER"])
+        except Exception:
+            shutil.rmtree(str(secret_dir), ignore_errors=True)
+            raise
+
+        script_path = str(self.tool_dir / "scripts" / "init_base.sh")
+        argv: List[str] = [
+            "bash",
+            script_path,
+            "-p",
+            prof["file_path"],
+            "--branch",
+            branch,
+            "--commit",
+            commit_sha,
+            "--source-file",
+            source_file,
+            "--fs-label",
+            fs_label,
+            "--extra-space-mb",
+            extra_space_mb,
+            "--git-author-name",
+            git_author_name,
+            "--git-author-email",
+            git_author_email,
+            "-m",
+            commit_msg,
+        ]
+        display_argv: List[str] = [
+            "./scripts/init_base.sh",
+            "-p",
+            f"profiles/{prof['file_name']}",
+            "--branch",
+            branch,
+            "--commit",
+            commit_sha[:12],
+            "--source-file",
+            source_file,
+            "-m",
+            commit_msg,
+        ]
+        if base_label:
+            argv.extend(["--base-label", base_label])
+        if remove_old_archive:
+            argv.append("--remove-old-archive")
+            display_argv.append("--remove-old-archive")
+        else:
+            argv.append("--keep-old-archive")
+            display_argv.append("--keep-old-archive")
+        if auto_push:
+            argv.append("--auto-push")
+            display_argv.append("--auto-push")
+        if dry_run:
+            argv.append("--dry-run")
+            display_argv.append("--dry-run")
+
+        cmd_display = " ".join(shlex.quote(x) for x in display_argv)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        job_id = f"{stamp}_{uuid.uuid4().hex[:6]}"
+        log_path = self.logs_dir / f"{job_id}.log"
+
+        job = Job(
+            job_id=job_id,
+            profile_id=profile_id,
+            profile_name=prof["PROFILE_NAME"],
+            mode="init-base",
+            dry_run=dry_run,
+            operator=user["username"],
+            operator_display=user.get("display_name") or user["username"],
+            git_author=git_author_display,
+            board_host=f"{branch} @ {commit_sha[:7]}",
+            commit_msg=commit_msg,
+            cmd_display=cmd_display,
+            log_path=log_path,
+            profile_visibility=prof.get("visibility", "public"),
+            profile_owner=prof.get("owner", ""),
+        )
+        job.stage = "base_init_check"
+        job.stages_history = [{"stage": "base_init_check", "label": STAGE_LABELS["base_init_check"], "ts": now_iso()}]
 
         with self._lock:
             self._jobs[job_id] = job

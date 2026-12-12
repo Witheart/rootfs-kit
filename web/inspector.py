@@ -1228,6 +1228,362 @@ class Inspector:
             "files": files,
         }
 
+    @staticmethod
+    def _is_base_candidate_file(rel_path: str) -> bool:
+        base_name = os.path.basename(rel_path).lower()
+        non_rootfs = {
+            "resource.img",
+            "boot.img",
+            "uboot.img",
+            "trust.img",
+            "misc.img",
+            "recovery.img",
+            "parameter.img",
+            "oem.img",
+            "userdata.img",
+        }
+        if base_name in non_rootfs:
+            return False
+        return base_name.endswith((".7z", ".img", ".ext4", ".img.zst", ".ext4.zst"))
+
+    @staticmethod
+    def _parse_env_text(text: str) -> Dict[str, str]:
+        kv: Dict[str, str] = {}
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
+                v = v[1:-1]
+            kv[k] = v
+        return kv
+
+    def inspect_repo_base_branches(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Inspect all local & remote branches of ROOTFS_REPO to show which branches have base.conf initialized."""
+        prof = self.get_profile(profile_id, user=user)
+        sdk_user = prof["SDK_USER"]
+        repo_dir = prof.get("ROOTFS_REPO", "")
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError("当前 Profile 未配置有效的 ROOTFS_REPO 目录")
+
+        p_head = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"], timeout=10)
+        if p_head.returncode != 0:
+            raise RuntimeError("ROOTFS_REPO 不是有效的 Git 仓库")
+        current_branch = p_head.stdout.strip()
+
+        p_dirty = run_as_user(sdk_user, ["git", "-C", repo_dir, "status", "--porcelain"], timeout=15)
+        dirty_count = len([ln for ln in p_dirty.stdout.splitlines() if ln.strip()])
+
+        fmt = "%(refname)\t%(refname:short)\t%(objectname:short)\t%(committerdate:short)\t%(subject)"
+        p_refs = run_as_user(
+            sdk_user,
+            ["git", "-C", repo_dir, "for-each-ref", "--sort=-committerdate", f"--format={fmt}", "refs/heads", "refs/remotes/origin"],
+            timeout=20,
+        )
+        branch_map: Dict[str, Dict[str, Any]] = {}
+        order: List[str] = []
+        for ln in p_refs.stdout.splitlines():
+            parts = ln.split("\t", 4)
+            if len(parts) < 5:
+                continue
+            full_ref, short_ref, sha, dt, subj = parts
+            if full_ref == "refs/remotes/origin/HEAD" or short_ref == "origin/HEAD":
+                continue
+            is_local = full_ref.startswith("refs/heads/")
+            if is_local:
+                bname = full_ref[len("refs/heads/"):]
+            elif full_ref.startswith("refs/remotes/origin/"):
+                bname = full_ref[len("refs/remotes/origin/"):]
+            else:
+                continue
+
+            if bname not in branch_map:
+                order.append(bname)
+                branch_map[bname] = {
+                    "name": bname,
+                    "ref": bname if is_local else f"origin/{bname}",
+                    "is_current": (bname == current_branch),
+                    "has_local": is_local,
+                    "has_remote": not is_local,
+                    "commit": sha,
+                    "date": dt,
+                    "subject": subj,
+                }
+            else:
+                item = branch_map[bname]
+                if is_local:
+                    item["has_local"] = True
+                    item["ref"] = bname
+                    item["commit"] = sha
+                    item["date"] = dt
+                    item["subject"] = subj
+                else:
+                    item["has_remote"] = True
+
+        branches: List[Dict[str, Any]] = []
+        with_base = 0
+        without_base = 0
+
+        for bname in order:
+            item = branch_map[bname]
+            ref = item["ref"]
+            p_tree = run_as_user(sdk_user, ["git", "-C", repo_dir, "ls-tree", "--name-only", ref], timeout=10)
+            top_names = [x.strip() for x in p_tree.stdout.splitlines() if x.strip()]
+            top_set = set(top_names)
+
+            has_base = "base.conf" in top_set
+            has_ko = "ko_sync.conf" in top_set
+            has_overlay = "overlay" in top_set
+            base_image = ""
+            base_sha256 = ""
+            base_label = ""
+            base_source_commit = ""
+            if has_base:
+                p_bc = run_as_user(sdk_user, ["git", "-C", repo_dir, "show", f"{ref}:base.conf"], timeout=10)
+                if p_bc.returncode == 0:
+                    kv = self._parse_env_text(p_bc.stdout)
+                    base_image = kv.get("BASE_IMAGE", "")
+                    base_sha256 = kv.get("BASE_SHA256", "")
+                    base_label = kv.get("BASE_LABEL", "")
+                    base_source_commit = kv.get("BASE_SOURCE_COMMIT", "")
+                if not base_image:
+                    has_base = False
+
+            candidates = [f for f in top_names if self._is_base_candidate_file(f)]
+            if "base" in top_set:
+                p_base_dir = run_as_user(sdk_user, ["git", "-C", repo_dir, "ls-tree", "--name-only", ref, "base/"], timeout=10)
+                for bf in p_base_dir.stdout.splitlines():
+                    bf = bf.strip()
+                    if bf and self._is_base_candidate_file(bf):
+                        candidates.append(bf)
+
+            if has_base:
+                with_base += 1
+            else:
+                without_base += 1
+
+            item.update({
+                "has_base": has_base,
+                "base_image": base_image,
+                "base_sha256": base_sha256,
+                "base_label": base_label,
+                "base_source_commit": base_source_commit,
+                "has_ko_conf": has_ko,
+                "has_overlay": has_overlay,
+                "candidate_files": candidates[:8],
+            })
+            branches.append(item)
+
+        # Put current branch at the top, keep rest sorted by committerdate desc
+        branches.sort(key=lambda b: (0 if b["is_current"] else 1))
+        return {
+            "repo_dir": repo_dir,
+            "current_branch": current_branch,
+            "dirty_count": dirty_count,
+            "total": len(branches),
+            "with_base": with_base,
+            "without_base": without_base,
+            "branches": branches,
+        }
+
+    def inspect_branch_base_commits(
+        self,
+        profile_id: str,
+        branch_ref: str,
+        limit: int = 40,
+        user: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """List commits on a specific branch ref along with candidate rootfs archive/image files & LFS metadata."""
+        branch_ref = (branch_ref or "").strip()
+        if not branch_ref or not re.match(r"^[A-Za-z0-9._/-]+$", branch_ref) or ".." in branch_ref or branch_ref.startswith("-"):
+            raise ValueError("非法的分支引用")
+        limit = max(1, min(int(limit or 40), 100))
+
+        prof = self.get_profile(profile_id, user=user)
+        sdk_user = prof["SDK_USER"]
+        repo_dir = prof.get("ROOTFS_REPO", "")
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError("当前 Profile 未配置有效的 ROOTFS_REPO 目录")
+
+        fmt = "%H%x1f%h%x1f%ci%x1f%an%x1f%ae%x1f%s"
+        p_log = run_as_user(
+            sdk_user,
+            ["git", "-C", repo_dir, "log", f"-n{limit}", f"--format={fmt}", branch_ref],
+            timeout=20,
+        )
+        if p_log.returncode != 0:
+            raise RuntimeError(f"读取分支 {branch_ref} 提交历史失败: {p_log.stderr.strip()}")
+
+        lfs_objects_root = Path(repo_dir) / ".git" / "lfs" / "objects"
+        commits: List[Dict[str, Any]] = []
+
+        for ln in p_log.stdout.splitlines():
+            parts = ln.split("\x1f")
+            if len(parts) < 6:
+                continue
+            sha, short_sha, dt, aname, aemail, subj = parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]
+
+            # Fast non-recursive tree inspection (root + base/ only; never recurses huge overlay/)
+            p_ls = run_as_user(sdk_user, ["git", "-C", repo_dir, "ls-tree", "--long", sha], timeout=10)
+            entries: List[Tuple[str, str, int, str]] = []  # (otype, oid, size, path)
+            has_base_conf = False
+            has_base_dir = False
+            for tln in p_ls.stdout.splitlines():
+                if "\t" not in tln:
+                    continue
+                meta_part, fpath = tln.split("\t", 1)
+                mcols = meta_part.split()
+                if len(mcols) < 4:
+                    continue
+                otype, oid, sz_str = mcols[1], mcols[2], mcols[3]
+                if fpath == "base.conf" and otype == "blob":
+                    has_base_conf = True
+                elif fpath == "base" and otype == "tree":
+                    has_base_dir = True
+                elif otype == "blob" and self._is_base_candidate_file(fpath):
+                    entries.append((otype, oid, int(sz_str) if sz_str.isdigit() else 0, fpath))
+
+            if has_base_dir:
+                p_bls = run_as_user(sdk_user, ["git", "-C", repo_dir, "ls-tree", "--long", sha, "base/"], timeout=10)
+                for tln in p_bls.stdout.splitlines():
+                    if "\t" not in tln:
+                        continue
+                    meta_part, fpath = tln.split("\t", 1)
+                    mcols = meta_part.split()
+                    if len(mcols) < 4:
+                        continue
+                    otype, oid, sz_str = mcols[1], mcols[2], mcols[3]
+                    if otype == "blob" and self._is_base_candidate_file(fpath):
+                        entries.append((otype, oid, int(sz_str) if sz_str.isdigit() else 0, fpath))
+
+            candidates: List[Dict[str, Any]] = []
+            for _otype, oid, blob_sz, fpath in entries:
+                is_lfs = False
+                real_size = blob_sz
+                lfs_oid = ""
+                cached_locally = True
+                if blob_sz < 1024:
+                    p_cat = run_as_user(sdk_user, ["git", "-C", repo_dir, "cat-file", "-p", oid], timeout=10)
+                    if p_cat.returncode == 0 and p_cat.stdout.startswith("version https://git-lfs.github.com/spec/v1"):
+                        is_lfs = True
+                        for pln in p_cat.stdout.splitlines():
+                            if pln.startswith("oid sha256:"):
+                                lfs_oid = pln.split("oid sha256:", 1)[1].strip()
+                            elif pln.startswith("size "):
+                                s_val = pln.split("size ", 1)[1].strip()
+                                if s_val.isdigit():
+                                    real_size = int(s_val)
+                        cached_locally = False
+                        if len(lfs_oid) >= 4:
+                            obj_p = lfs_objects_root / lfs_oid[:2] / lfs_oid[2:4] / lfs_oid
+                            try:
+                                if obj_p.is_file() and (real_size <= 0 or obj_p.stat().st_size == real_size):
+                                    cached_locally = True
+                            except OSError:
+                                cached_locally = False
+
+                candidates.append({
+                    "path": fpath,
+                    "is_lfs": is_lfs,
+                    "size_bytes": real_size,
+                    "lfs_oid": lfs_oid[:12] if lfs_oid else "",
+                    "cached_locally": cached_locally,
+                })
+
+            commits.append({
+                "sha": sha,
+                "short_sha": short_sha,
+                "date": dt,
+                "author_name": aname,
+                "author_email": aemail,
+                "subject": subj,
+                "has_base_conf": has_base_conf,
+                "candidates": candidates,
+            })
+
+        return {"ref": branch_ref, "commits": commits}
+
+    def pull_base_lfs(
+        self,
+        profile_id: str,
+        user: Optional[Dict[str, Any]] = None,
+        git_user: str = "",
+        git_password: str = "",
+    ) -> Dict[str, Any]:
+        """Pull the LFS object for the current branch's base.conf BASE_IMAGE."""
+        prof = self.get_profile(profile_id, user=user)
+        sdk_user = prof["SDK_USER"]
+        actor = (user.get("username") if user else "") or sdk_user
+        repo_dir = prof.get("ROOTFS_REPO", "")
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError("当前 Profile 未配置有效的 ROOTFS_REPO 目录")
+        base_info = self.inspect_base_conf(repo_dir)
+        if not base_info.get("exists") or not base_info.get("base_image"):
+            raise ValueError("当前分支尚未配置 base.conf")
+        base_image = base_info["base_image"]
+        if os.path.isabs(base_image):
+            raise ValueError("当前 BASE_IMAGE 为绝对路径，不在数据仓 LFS 管理范围内")
+
+        lock_fd, _ = _acquire_brief_lock(
+            "repo",
+            repo_dir,
+            {
+                "PID": str(os.getpid()),
+                "USER": actor,
+                "PROFILE": prof["PROFILE_NAME"],
+                "PROFILE_KEY": prof["profile_safe"],
+                "REPO_DIR": repo_dir,
+                "STARTED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "STAGE": "base_lfs_pull",
+            },
+        )
+        secret_dir = None
+        try:
+            env_extra: Dict[str, str] = {"GIT_TERMINAL_PROMPT": "0"}
+            if git_password:
+                secret_dir = Path(tempfile.mkdtemp(prefix="rk_lfs_sec_", dir="/tmp"))
+                os.chmod(str(secret_dir), 0o711)
+                askpass = secret_dir / "askpass.sh"
+                u_q = shlex.quote(git_user)
+                p_q = shlex.quote(git_password)
+                askpass.write_text(
+                    "#!/bin/bash\ncase \"$1\" in\n"
+                    f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
+                    f"  *) printf '%s\\n' {p_q} ;;\n"
+                    "esac\n",
+                    encoding="utf-8",
+                )
+                os.chmod(str(askpass), 0o700)
+                chown_to_user(askpass, sdk_user)
+                env_extra["GIT_ASKPASS"] = str(askpass)
+
+            # 1) Try local LFS cache checkout first (instant & offline when cached)
+            run_as_user(sdk_user, ["git", "-C", repo_dir, "lfs", "checkout", "--", base_image], timeout=120)
+            updated = self.inspect_base_conf(repo_dir)
+            if not updated.get("is_lfs_pointer"):
+                return {"ok": True, "base_info": updated, "from_cache": True}
+
+            # 2) Not in local cache -> pull from remote
+            p = run_as_user(sdk_user, ["git", "-C", repo_dir, "lfs", "pull", "-I", base_image], env_extra=env_extra, timeout=600)
+            if p.returncode != 0:
+                err = (p.stderr or p.stdout or "").strip()
+                raise RuntimeError(f"拉取底座 LFS 失败: {err or '认证失败或网络异常'}")
+            updated = self.inspect_base_conf(repo_dir)
+            if updated.get("is_lfs_pointer"):
+                raise RuntimeError("执行 git lfs pull 后底座仍为 LFS 指针，请确认远端 LFS 对象或凭据。")
+            return {"ok": True, "base_info": updated, "from_cache": False}
+        finally:
+            if secret_dir:
+                shutil.rmtree(str(secret_dir), ignore_errors=True)
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+            except Exception:
+                pass
+
     def checkout_branch(self, profile_id: str, kind: str, target: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         if kind not in ("kernel", "repo"):
             raise ValueError("kind 必须为 kernel 或 repo")
