@@ -77,6 +77,7 @@ rk_write_lock_meta() {
         printf 'PID=%s\n' "$$"
         printf 'USER=%s\n' "$owner_user"
         printf 'PROFILE=%s\n' "${PROFILE_NAME:-unknown}"
+        printf 'PROFILE_KEY=%s\n' "${PROFILE_ARCHIVE_KEY:-${PROFILE_NAME:-unknown}}"
         printf 'SDK_DIR=%s\n' "${SDK_DIR:-}"
         printf 'REPO_DIR=%s\n' "${REPO_DIR:-}"
         printf 'BOARD_HOST=%s\n' "${BOARD_HOST:-}"

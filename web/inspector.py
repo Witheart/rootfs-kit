@@ -328,6 +328,7 @@ def list_active_locks() -> List[Dict[str, Any]]:
             "pid": kv.get("PID", ""),
             "user": kv.get("USER", ""),
             "profile": kv.get("PROFILE", ""),
+            "profile_key": kv.get("PROFILE_KEY", "") or kv.get("PROFILE", ""),
             "sdk_dir": kv.get("SDK_DIR", ""),
             "repo_dir": kv.get("REPO_DIR", ""),
             "board_host": kv.get("BOARD_HOST", ""),
@@ -778,6 +779,14 @@ class Inspector:
         if not profile_name or any(c in profile_name for c in ("\n", "\r", "/", "\\", "`", "$")):
             raise ValueError("Profile 显示名称非法")
 
+        # Prevent duplicate display name within the same owner's profiles
+        if owner:
+            for other in self._list_all_profiles_raw():
+                if other.get("id") == profile_id:
+                    continue
+                if other.get("owner") == owner and other.get("PROFILE_NAME") == profile_name:
+                    raise ValueError(f"您已存在另一个同名 Profile ({profile_name})，请换一个显示名称")
+
         content, rootfs_repo = self._render_profile_content(params, profile_name=profile_name, owner=owner, existing=existing)
         wres = self.write_config_file(f"profile:{profile_id}", content, user=user, allow_create=False)
         prof = self.get_profile(profile_id, user=user)
@@ -788,13 +797,14 @@ class Inspector:
         prof = self.get_profile(profile_id, user=user)
         if not can_edit_profile(prof, user):
             raise PermissionError("无权删除该 Profile（仅创建者或管理员可删除公开 Profile，私有 Profile 仅创建者可删除）")
+        my_keys = {prof.get("profile_safe", ""), prof.get("PROFILE_NAME", "")}
         if prof.get("SDK_DIR"):
             lk = probe_resource_lock("sdk", prof["SDK_DIR"])
-            if lk and lk.get("PROFILE") == prof.get("PROFILE_NAME"):
+            if lk and (lk.get("PROFILE_KEY") or lk.get("PROFILE")) in my_keys:
                 raise RuntimeError("该 Profile 正在执行构建任务，请等待任务结束或中止后再删除")
         if prof.get("ROOTFS_REPO"):
             lk = probe_resource_lock("repo", prof["ROOTFS_REPO"])
-            if lk and lk.get("PROFILE") == prof.get("PROFILE_NAME"):
+            if lk and (lk.get("PROFILE_KEY") or lk.get("PROFILE")) in my_keys:
                 raise RuntimeError("该 Profile 正在占用数据仓执行任务，请等待任务结束或中止后再删除")
         path = Path(prof["file_path"])
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -854,6 +864,7 @@ class Inspector:
                     "PID": str(os.getpid()),
                     "USER": actor,
                     "PROFILE": prof["PROFILE_NAME"],
+                    "PROFILE_KEY": prof["profile_safe"],
                     "SDK_DIR": prof.get("SDK_DIR", ""),
                     "REPO_DIR": prof.get("ROOTFS_REPO", ""),
                     "STARTED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -1145,7 +1156,7 @@ done
             if p.get("parse_error"):
                 continue
             psafe = p["profile_safe"]
-            if profile_filter and profile_filter not in (psafe, p["id"], p["PROFILE_NAME"]):
+            if profile_filter and profile_filter not in (psafe, p["id"]):
                 continue
             rel_root = Path(p["RELEASE_OUT_DIR"]) / psafe
             root_key = str(rel_root.resolve()) if rel_root.exists() else str(rel_root)
@@ -1198,6 +1209,8 @@ done
                     "profile_id": p["id"],
                     "profile_name": p["PROFILE_NAME"],
                     "profile_safe": psafe,
+                    "profile_owner": p.get("owner", ""),
+                    "profile_visibility": p.get("visibility", "public"),
                     "release": sub.name,
                     "dir_path": str(sub),
                     "is_latest": (sub.name == latest_target),
@@ -1358,6 +1371,27 @@ done
                 proc = subprocess.run(["bash", "-n", tmp_check], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5)
                 if proc.returncode != 0:
                     raise ValueError(f"配置文件 Bash 语法检查未通过:\n{proc.stderr.strip()}")
+                if kind == "profile":
+                    # Parse candidate profile to prevent owner spoofing or archive key collision across accounts
+                    parsed_new = parse_profile_file(Path(tmp_check))
+                    new_owner = parsed_new.get("owner", "")
+                    if user is not None and user.get("role") != "admin":
+                        if new_owner != user.get("username"):
+                            raise PermissionError("普通账号保存 Profile 时，PROFILE_OWNER 必须为本人账号，不可修改为他人或留空")
+                    new_psafe = parsed_new.get("profile_safe", "")
+                    raw_new_rel = str(parsed_new.get("RELEASE_OUT_DIR") or "").strip()
+                    if not raw_new_rel or raw_new_rel == str(Path(tmp_check).parent.parent / "out"):
+                        raw_new_rel = str(self.tool_dir / "out")
+                    new_rel_out = os.path.realpath(raw_new_rel)
+                    cur_fname = path.name
+                    for other in self._list_all_profiles_raw():
+                        if other.get("id") == cur_fname or other.get("parse_error"):
+                            continue
+                        other_rel_out = os.path.realpath(other.get("RELEASE_OUT_DIR", "") or str(self.tool_dir / "out"))
+                        if other.get("profile_safe") == new_psafe and other_rel_out == new_rel_out:
+                            raise ValueError(
+                                f"归档目录标识 ({new_psafe}) 与已有 Profile 冲突，请在配置中设置唯一的 PROFILE_ARCHIVE_KEY 以防归档产物互相覆盖"
+                            )
             finally:
                 try:
                     os.unlink(tmp_check)

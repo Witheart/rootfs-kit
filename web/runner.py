@@ -415,9 +415,19 @@ class JobManager:
     def _can_view_job(self, job: Job, user: Optional[Dict[str, Any]]) -> bool:
         if user is None:
             return True
+        uname = user.get("username")
+        # Check live profile visibility too, so toggling an existing profile from public -> private hides its history immediately
+        if job.profile_id:
+            try:
+                cur_prof = self.inspector.get_profile(job.profile_id, user=None)
+                if cur_prof.get("visibility") == "private":
+                    owner = cur_prof.get("owner") or job.profile_owner or job.operator
+                    return owner == uname
+            except Exception:
+                pass
         if job.profile_visibility == "private":
             owner = job.profile_owner or job.operator
-            return owner == user.get("username")
+            return owner == uname
         return True
 
     def list_jobs(self, limit: int = 50, user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:

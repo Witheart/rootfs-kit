@@ -705,7 +705,10 @@
             <span>隐藏文件</span>
           </label>
         </div>
-        <div id="fs-breadcrumbs" class="fs-breadcrumbs"></div>
+        <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap">
+          <div id="fs-breadcrumbs" class="fs-breadcrumbs"></div>
+          <span id="fs-count-badge" class="small muted mono"></span>
+        </div>
         <div id="fs-note" class="small muted hidden"></div>
       </div>
       <div class="fs-body">
@@ -729,7 +732,7 @@
 
   <!-- 新建 / GUI 编辑 Profile 模态框 -->
   <div id="new-profile-modal" class="modal-overlay hidden">
-    <div class="modal-card" style="max-width:740px;max-height:92vh;overflow-y:auto">
+    <div class="modal-card" style="max-width:740px">
       <div class="modal-header">
         <div>
           <span id="np-badge" class="badge badge-info">新建 SDK Profile</span>
@@ -877,7 +880,7 @@
 
   <!-- 个人偏好设置模态框（绑定账户而非 Profile） -->
   <div id="prefs-modal" class="modal-overlay hidden">
-    <div class="modal-card" style="max-width:640px;max-height:90vh;overflow-y:auto">
+    <div class="modal-card" style="max-width:640px">
       <div class="modal-header">
         <div>
           <span class="badge badge-info">账户个人设置</span>

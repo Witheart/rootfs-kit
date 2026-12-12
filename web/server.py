@@ -304,16 +304,18 @@ class RequestHandler(BaseHTTPRequestHandler):
             if path == "/api/dashboard":
                 profiles = self.ctx.inspector.list_profiles(user=user)
                 all_raw = self.ctx.inspector._list_all_profiles_raw()
-                private_other_names = {
-                    p.get("PROFILE_NAME", "")
+                private_other_keys = {
+                    p.get("profile_safe", "")
                     for p in all_raw
                     if p.get("visibility") == "private" and p.get("owner") and p.get("owner") != user["username"]
                 }
                 locks = []
                 for lk in list_active_locks():
                     item = dict(lk)
-                    if item.get("profile") in private_other_names:
+                    lk_key = item.get("profile_key") or item.get("profile")
+                    if lk_key in private_other_keys:
                         item["profile"] = "(其他成员的私有 Profile)"
+                        item["profile_key"] = ""
                     locks.append(item)
                 disks = self.ctx.inspector.list_disk_usage(profiles)
                 jobs = self.ctx.jobs.list_jobs(limit=20, user=user)
@@ -439,7 +441,35 @@ class RequestHandler(BaseHTTPRequestHandler):
             if path == "/api/audit":
                 limit = int(qs.get("limit", ["100"])[0] or "100")
                 ufilter = None if user.get("role") == "admin" else user["username"]
-                self._send_json(200, {"entries": self.ctx.audit.list_recent(limit=limit, username_filter=ufilter)})
+                raw_entries = self.ctx.audit.list_recent(limit=limit, username_filter=ufilter)
+                # Redact other users' private profile IDs/names from audit details
+                all_raw = self.ctx.inspector._list_all_profiles_raw()
+                priv_other_ids = set()
+                priv_other_names = set()
+                for p in all_raw:
+                    if p.get("visibility") == "private" and p.get("owner") and p.get("owner") != user["username"]:
+                        priv_other_ids.add(p.get("id", ""))
+                        priv_other_ids.add(p.get("profile_safe", ""))
+                        priv_other_names.add(p.get("PROFILE_NAME", ""))
+                sanitized = []
+                for e in raw_entries:
+                    rec = dict(e)
+                    det = dict(rec.get("detail") or {})
+                    if rec.get("username") != user["username"]:
+                        pf_val = str(det.get("profile") or "")
+                        key_val = str(det.get("key") or "")
+                        if pf_val in priv_other_ids or pf_val in priv_other_names or (
+                            key_val.startswith("profile:") and key_val[len("profile:"):] in priv_other_ids
+                        ):
+                            if "profile" in det:
+                                det["profile"] = "(私有 Profile)"
+                            if "key" in det:
+                                det["key"] = "profile:(私有 Profile)"
+                            if "backup" in det:
+                                det["backup"] = ""
+                    rec["detail"] = det
+                    sanitized.append(rec)
+                self._send_json(200, {"entries": sanitized})
                 return
 
             self._send_json(404, {"error": "接口不存在"})

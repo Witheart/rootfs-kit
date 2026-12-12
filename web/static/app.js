@@ -484,9 +484,10 @@
     $('pf-trash-policy').value = prefs.trash_policy || 'ask';
 
     const sel = $('pf-default-profile');
-    sel.innerHTML = '<option value="">(不指定，按列表首项)</option>' + state.profiles.map((p) =>
-      `<option value="${escHtml(p.id)}">${escHtml(p.PROFILE_NAME)}${p.visibility === 'private' ? ' [私有]' : ''}</option>`
-    ).join('');
+    sel.innerHTML = '<option value="">(不指定，按列表首项)</option>' + state.profiles.map((p) => {
+      const ownerTag = p.owner ? ` (${p.owner})` : '';
+      return `<option value="${escHtml(p.id)}">${p.visibility === 'private' ? '[私有] ' : ''}${escHtml(p.PROFILE_NAME)}${escHtml(ownerTag)}</option>`;
+    }).join('');
     sel.value = prefs.default_profile || '';
     $('pf-error').classList.add('hidden');
     $('prefs-modal').classList.remove('hidden');
@@ -813,7 +814,8 @@
     const prefProf = (state.user && state.user.preferences && state.user.preferences.default_profile) || '';
     sel.innerHTML = state.profiles.map((p) => {
       const tag = p.visibility === 'private' ? '[私有] ' : '';
-      return `<option value="${escHtml(p.id)}">${tag}${escHtml(p.PROFILE_NAME)} — ${escHtml(p.PROFILE_DESC || p.file_name)}</option>`;
+      const ownerTag = p.owner ? ` [${p.owner}]` : '';
+      return `<option value="${escHtml(p.id)}">${tag}${escHtml(p.PROFILE_NAME)}${escHtml(ownerTag)} — ${escHtml(p.PROFILE_DESC || p.file_name)}</option>`;
     }).join('');
     if (prev && state.profiles.some((p) => p.id === prev)) {
       sel.value = prev;
@@ -1354,9 +1356,10 @@
       }
       const sel = $('arch-profile-filter');
       const cur = sel.value;
-      sel.innerHTML = '<option value="">全部 Profile</option>' + state.profiles.map((p) =>
-        `<option value="${escHtml(p.profile_safe)}">${escHtml(p.PROFILE_NAME)}</option>`
-      ).join('');
+      sel.innerHTML = '<option value="">全部 Profile</option>' + state.profiles.map((p) => {
+        const ownerTag = p.owner ? ` (${p.owner})` : '';
+        return `<option value="${escHtml(p.profile_safe)}">${p.visibility === 'private' ? '[私有] ' : ''}${escHtml(p.PROFILE_NAME)}${escHtml(ownerTag)}</option>`;
+      }).join('');
       if (cur) sel.value = cur;
 
       const q = sel.value ? `?profile=${encodeURIComponent(sel.value)}` : '';
@@ -1372,7 +1375,8 @@
           <div class="archive-head">
             <div>
               <div class="job-title-row">
-                <strong>${escHtml(a.profile_name)} / <span class="mono">${escHtml(a.release)}</span></strong>
+                <strong>${escHtml(a.profile_name)}${a.profile_owner ? ` <span class="small muted">(${escHtml(a.profile_owner)})</span>` : ''} / <span class="mono">${escHtml(a.release)}</span></strong>
+                ${a.profile_visibility === 'private' ? '<span class="badge badge-private">私有</span>' : ''}
                 ${a.is_latest ? '<span class="badge badge-success">LATEST</span>' : ''}
                 ${a.is_backup ? '<span class="badge badge-warn">覆盖前备份</span>' : '<span class="badge badge-info">正式发布</span>'}
               </div>
@@ -1651,7 +1655,12 @@
   function renderFsEntries() {
     const filter = ($('fs-filter').value || '').trim().toLowerCase();
     const listEl = $('fs-list');
+    const total = (fsState.entries || []).length;
     const items = (fsState.entries || []).filter((e) => !filter || e.name.toLowerCase().includes(filter));
+    const cntEl = $('fs-count-badge');
+    if (cntEl) {
+      cntEl.textContent = filter ? `匹配 ${items.length} / 共 ${total} 项` : `共 ${total} 项`;
+    }
     if (!items.length) {
       listEl.innerHTML = '<div class="card-body muted small">当前目录下没有匹配的条目。</div>';
       return;
