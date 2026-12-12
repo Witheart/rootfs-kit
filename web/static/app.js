@@ -385,16 +385,26 @@
         : '<div class="muted small">当前没有正在运行的 Web 构建任务。</div>';
 
       // Disks
+      const fmtGb = (gb) => {
+        const v = Number(gb || 0);
+        return v >= 1024 ? `${(v / 1024).toFixed(2)} TB` : `${v.toFixed(1)} GB`;
+      };
       const disks = d.disks || [];
       $('dash-disks').innerHTML = disks.map((dk) => {
         const cls = dk.used_pct >= 90 ? 'danger' : (dk.warn ? 'warn' : '');
+        const mp = dk.mountpoint || dk.path || '/';
+        const tags = (dk.labels || []).filter((lb) => lb !== mp).join(' · ');
         return `
           <div class="disk-item">
             <div class="disk-row">
-              <span>${escHtml(dk.labels.join(' / '))}</span>
-              <span class="mono">剩余 ${dk.free_gb} GB / ${dk.total_gb} GB</span>
+              <div class="disk-head-left">
+                <span class="disk-mount" title="${escHtml(mp)}">${escHtml(mp)}</span>
+                <span class="disk-pct ${cls}">${Math.round(dk.used_pct)}%</span>
+              </div>
+              <span class="disk-cap">余 <strong>${fmtGb(dk.free_gb)}</strong> <span class="muted">/ ${fmtGb(dk.total_gb)}</span></span>
             </div>
             <div class="bar-track"><div class="bar-fill ${cls}" style="width:${Math.min(100, dk.used_pct)}%"></div></div>
+            ${tags ? `<div class="disk-sub" title="${escHtml(tags)}">${escHtml(tags)}</div>` : ''}
           </div>`;
       }).join('');
 

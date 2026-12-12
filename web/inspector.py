@@ -2694,16 +2694,28 @@ done
                 except Exception:
                     pass
 
+    @staticmethod
+    def _find_mountpoint(path_str: str) -> str:
+        cur = os.path.abspath(path_str)
+        while cur != "/" and not os.path.ismount(cur):
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+        return cur or "/"
+
     def list_disk_usage(self, profiles: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
         if profiles is None:
             profiles = self.list_profiles()
-        candidates: List[Tuple[str, str]] = [("/", "系统根目录 /"), ("/tmp", "临时工作盘 /tmp")]
+        candidates: List[Tuple[str, str]] = [("/", "系统盘"), ("/tmp", "/tmp")]
         for p in profiles:
             pname = p.get("PROFILE_NAME", p.get("id", ""))
             if p.get("SDK_DIR"):
-                candidates.append((p["SDK_DIR"], f"SDK ({pname})"))
+                candidates.append((p["SDK_DIR"], f"SDK · {pname}"))
+            if p.get("ROOTFS_REPO"):
+                candidates.append((p["ROOTFS_REPO"], f"数据仓 · {pname}"))
             if p.get("RELEASE_OUT_DIR"):
-                candidates.append((p["RELEASE_OUT_DIR"], f"发布归档 ({pname})"))
+                candidates.append((p["RELEASE_OUT_DIR"], f"归档 · {pname}"))
 
         seen_dev: Dict[int, Dict[str, Any]] = {}
         ordered: List[Dict[str, Any]] = []
@@ -2724,14 +2736,16 @@ done
                 total_gb = round(du.total / (1024 ** 3), 1)
                 used_gb = round(du.used / (1024 ** 3), 1)
                 pct = round((du.used / du.total) * 100, 1) if du.total else 0.0
+                mp = self._find_mountpoint(probe)
                 rec = {
                     "path": probe,
+                    "mountpoint": mp,
                     "labels": [label],
                     "total_gb": total_gb,
                     "used_gb": used_gb,
                     "free_gb": free_gb,
                     "used_pct": pct,
-                    "warn": free_gb < 50.0,
+                    "warn": free_gb < 50.0 or pct >= 85.0,
                 }
                 seen_dev[st.st_dev] = rec
                 ordered.append(rec)
