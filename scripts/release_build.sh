@@ -422,7 +422,7 @@ if [[ -z "${SDK_USER:-}" ]]; then
 fi
 SDK_USER="${SDK_USER:-$(id -un)}"
 WORK_BASE="${WORK_BASE:-/tmp/rootfs_kit_work}"
-RELEASE_OUT_DIR="${RELEASE_OUT_DIR:-/tmp/rootfs_kit_releases}"
+RELEASE_OUT_DIR="${RELEASE_OUT_DIR:-${TOOL_DIR}/out}"
 SDK_KERNEL_GIT_DIR="${SDK_KERNEL_GIT_DIR:-$([[ -n "$SDK_DIR" ]] && echo "${SDK_DIR}/kernel" || echo "")}"
 SDK_EXPECTED_KERNEL_BRANCH="${SDK_EXPECTED_KERNEL_BRANCH:-}"
 ROOTFS_EXPECTED_BRANCH="${ROOTFS_EXPECTED_BRANCH:-}"
@@ -1373,7 +1373,10 @@ backup_existing_artifacts() {
         copied=1
     fi
     if [[ $copied -eq 1 ]]; then
-        chown -R "${SDK_USER}:$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")" "$bdir" 2>/dev/null || true
+        local sdk_grp_bak
+        sdk_grp_bak="$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")"
+        chown "${SDK_USER}:${sdk_grp_bak}" "$RELEASE_OUT_DIR" "${RELEASE_OUT_DIR}/${PROFILE_SAFE}" 2>/dev/null || true
+        chown -R "${SDK_USER}:${sdk_grp_bak}" "$bdir" 2>/dev/null || true
         echo "现网镜像已安全备份至: $bdir"
     fi
 }
@@ -1458,6 +1461,7 @@ archive_release_artifacts() {
     ln -sfn "$RUN_STAMP" "${profile_rel_dir}/latest"
     local sdk_grp
     sdk_grp="$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")"
+    chown "${SDK_USER}:${sdk_grp}" "$RELEASE_OUT_DIR" "$profile_rel_dir" 2>/dev/null || true
     chown -R "${SDK_USER}:${sdk_grp}" "$arch_dir" 2>/dev/null || true
     chown -h "${SDK_USER}:${sdk_grp}" "${profile_rel_dir}/latest" 2>/dev/null || true
     LAST_ARCH_DIR="$arch_dir"
