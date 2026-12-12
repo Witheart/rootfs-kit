@@ -1718,7 +1718,13 @@ if [[ $AUTO_COMMIT -eq 1 ]]; then
         printf -v ESC_AEMAIL '%q' "$GIT_AUTHOR_EMAIL_OVERRIDE"
         GIT_COMMIT_PREFIX+=" -c user.email=${ESC_AEMAIL}"
     fi
-    run_as_sdk_user "cd '$REPO_DIR' && git add -A .gitattributes overlay meta && if git diff --cached --quiet; then echo '数据仓 Git 无新变更，跳过 commit'; else ${GIT_COMMIT_PREFIX} commit -m ${ESC_COMMIT_MSG}; fi"
+    EXTRA_STAGE_ARGS=""
+    for cfg_f in base.conf ko_sync.conf exclude.list .gitignore; do
+        if [[ -e "${REPO_DIR}/${cfg_f}" ]]; then
+            EXTRA_STAGE_ARGS+=" ${cfg_f}"
+        fi
+    done
+    run_as_sdk_user "cd '$REPO_DIR' && git add -A .gitattributes overlay meta${EXTRA_STAGE_ARGS} && if git diff --cached --quiet; then echo '数据仓 Git 无新变更，跳过 commit'; else ${GIT_COMMIT_PREFIX} commit -m ${ESC_COMMIT_MSG}; fi"
     if [[ $AUTO_PUSH -eq 1 ]]; then
         PUSH_ENV="GIT_TERMINAL_PROMPT=0"
         if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then

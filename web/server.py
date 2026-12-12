@@ -411,6 +411,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, self.ctx.inspector.inspect_branch_base_commits(pid, branch_ref=ref, limit=limit, user=user))
                 return
 
+            m = re.match(r"^/api/profiles/([^/]+)/sdk-ko-scan$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                self._send_json(200, self.ctx.inspector.scan_sdk_ko_and_presets(pid, user=user))
+                return
+
             if path == "/api/jobs":
                 limit = max(1, min(int(qs.get("limit", ["50"])[0] or "50"), 500))
                 self._send_json(200, {"jobs": self.ctx.jobs.list_jobs(limit=limit, user=user)})
@@ -633,6 +639,48 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, res)
                 return
 
+            m = re.match(r"^/api/profiles/([^/]+)/git-push$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                kind = str(body.get("kind") or "repo")
+                g_user = str(body.get("git_user") or (user.get("preferences") or {}).get("git_push_user") or "")
+                g_pass = str(body.get("git_password") or "")
+                res = self.ctx.inspector.git_push(pid, kind, user=user, git_user=g_user, git_password=g_pass)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "git.push", {"profile": pid, "kind": kind})
+                self._send_json(200, res)
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/ko-sync-conf$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                res = self.ctx.inspector.save_ko_sync_conf(
+                    pid,
+                    mode=str(body.get("mode") or "rules"),
+                    rules=body.get("rules") if isinstance(body.get("rules"), list) else [],
+                    auto_commit=bool(body.get("auto_commit", True)),
+                    commit_msg=str(body.get("commit_msg") or ""),
+                    user=user,
+                )
+                self.ctx.audit.log(
+                    user["username"],
+                    user["role"],
+                    self._client_ip(),
+                    "ko_sync.save",
+                    {"profile": pid, "mode": str(body.get("mode") or "rules"), "committed": res.get("committed", False)},
+                )
+                self._send_json(200, res)
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/lfs-prune$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                res = self.ctx.inspector.prune_lfs_cache(pid, user=user)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "lfs.prune", {"profile": pid, "freed_bytes": res.get("freed_bytes", 0)})
+                self._send_json(200, res)
+                return
+
             m = re.match(r"^/api/profiles/([^/]+)/git-create-branch$", path)
             if m:
                 pid = urllib.parse.unquote(m.group(1))
@@ -660,8 +708,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                         "job_id": job.id,
                         "profile": job.profile_name,
                         "branch": str(body.get("branch") or ""),
+                        "source_mode": str(body.get("source_mode") or ("local" if body.get("local_file") else "commit")),
                         "commit_sha": str(body.get("commit_sha") or "")[:12],
-                        "source_file": str(body.get("source_file") or ""),
+                        "source_file": str(body.get("source_file") or body.get("local_file") or ""),
                         "auto_push": bool(body.get("auto_push", False)),
                     },
                 )
@@ -808,9 +857,11 @@ class RequestHandler(BaseHTTPRequestHandler):
                     base_image=str(body.get("base_image") or ""),
                     base_label=str(body.get("base_label") or ""),
                     base_sha256=str(body.get("base_sha256") or ""),
+                    auto_commit=bool(body.get("auto_commit", False)),
+                    commit_msg=str(body.get("commit_msg") or ""),
                     user=user,
                 )
-                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "base_conf.update", {"profile": pid, "base_image": str(body.get("base_image") or "")})
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "base_conf.update", {"profile": pid, "base_image": str(body.get("base_image") or ""), "committed": res.get("committed", False)})
                 self._send_json(200, res)
                 return
 

@@ -22,6 +22,7 @@ SDK_USER="${SUDO_USER:-$(id -un)}"
 TARGET_BRANCH=""
 COMMIT_SHA=""
 SOURCE_FILE=""
+LOCAL_FILE=""
 BASE_LABEL=""
 FS_LABEL="rootfs"
 EXTRA_SPACE_MB="256"
@@ -40,8 +41,9 @@ show_help() {
 必需参数:
   -r, --repo <dir>              ROOTFS 数据仓路径 (或通过 -p <profile> 读取 ROOTFS_REPO)
   --branch <name>               目标分支名
-  --commit <sha>                作为底座来源的提交 SHA
+  --commit <sha>                作为底座来源的提交 SHA（与 --source-file 配套）
   --source-file <rel_path>      该提交中的源镜像/归档相对路径 (.7z / .img / .ext4 / .img.zst / .ext4.zst)
+  --local-file <abs_path>       或者直接从宿主机本地镜像/归档导入建底座（与 --commit 二选一）
 
 可选参数:
   -p, --profile <file>          读取 Profile 中的 ROOTFS_REPO / SDK_USER / PROFILE_NAME
@@ -68,6 +70,7 @@ while [[ $# -gt 0 ]]; do
         --branch) TARGET_BRANCH="$2"; shift 2 ;;
         --commit) COMMIT_SHA="$2"; shift 2 ;;
         --source-file) SOURCE_FILE="$2"; shift 2 ;;
+        --local-file) LOCAL_FILE="$2"; shift 2 ;;
         --base-label) BASE_LABEL="$2"; shift 2 ;;
         --fs-label) FS_LABEL="$2"; shift 2 ;;
         --extra-space-mb) EXTRA_SPACE_MB="$2"; shift 2 ;;
@@ -121,20 +124,29 @@ fi
 [[ -n "$REPO_DIR" && -d "$REPO_DIR" ]] || { echo "错误: ROOTFS 数据仓目录不存在: ${REPO_DIR:-<空>}" >&2; exit 1; }
 REPO_DIR="$(cd "$REPO_DIR" && pwd)"
 [[ -n "$TARGET_BRANCH" ]] || { echo "错误: 必须指定 --branch" >&2; exit 1; }
-[[ -n "$COMMIT_SHA" ]] || { echo "错误: 必须指定 --commit" >&2; exit 1; }
-[[ -n "$SOURCE_FILE" ]] || { echo "错误: 必须指定 --source-file" >&2; exit 1; }
 
 if [[ ! "$TARGET_BRANCH" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "$TARGET_BRANCH" == *".."* ]] || [[ "$TARGET_BRANCH" == /* ]] || [[ "$TARGET_BRANCH" == */ ]] || [[ "$TARGET_BRANCH" == -* ]]; then
     echo "错误: 非法的分支名: $TARGET_BRANCH" >&2
     exit 1
 fi
-if [[ ! "$COMMIT_SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
-    echo "错误: 非法的提交 SHA: $COMMIT_SHA" >&2
-    exit 1
-fi
-if [[ "$SOURCE_FILE" == /* ]] || [[ "$SOURCE_FILE" == *".."* ]] || [[ "$SOURCE_FILE" == *$'\n'* ]] || [[ "$SOURCE_FILE" == *$'\r'* ]]; then
-    echo "错误: 非法的源文件路径: $SOURCE_FILE" >&2
-    exit 1
+
+SOURCE_MODE="commit"
+if [[ -n "$LOCAL_FILE" ]]; then
+    SOURCE_MODE="local"
+    [[ -f "$LOCAL_FILE" ]] || { echo "错误: 本地底座文件不存在: $LOCAL_FILE" >&2; exit 1; }
+    LOCAL_FILE="$(cd "$(dirname "$LOCAL_FILE")" && pwd)/$(basename "$LOCAL_FILE")"
+    REMOVE_OLD_ARCHIVE=0
+else
+    [[ -n "$COMMIT_SHA" ]] || { echo "错误: 必须指定 --commit 或 --local-file" >&2; exit 1; }
+    [[ -n "$SOURCE_FILE" ]] || { echo "错误: --commit 模式下必须指定 --source-file" >&2; exit 1; }
+    if [[ ! "$COMMIT_SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+        echo "错误: 非法的提交 SHA: $COMMIT_SHA" >&2
+        exit 1
+    fi
+    if [[ "$SOURCE_FILE" == /* ]] || [[ "$SOURCE_FILE" == *".."* ]] || [[ "$SOURCE_FILE" == *$'\n'* ]] || [[ "$SOURCE_FILE" == *$'\r'* ]]; then
+        echo "错误: 非法的源文件路径: $SOURCE_FILE" >&2
+        exit 1
+    fi
 fi
 if [[ ! "$EXTRA_SPACE_MB" =~ ^[0-9]+$ ]]; then
     echo "错误: EXTRA_SPACE_MB 必须为非负整数" >&2
@@ -190,8 +202,14 @@ echo "============================================================"
 echo "  数据仓路径: $REPO_DIR"
 echo "  执行用户  : $SDK_USER"
 echo "  目标分支  : $TARGET_BRANCH"
-echo "  来源提交  : $COMMIT_SHA"
-echo "  来源文件  : $SOURCE_FILE"
+if [[ "$SOURCE_MODE" == "local" ]]; then
+    echo "  来源模式  : 本地文件导入"
+    echo "  本地文件  : $LOCAL_FILE"
+else
+    echo "  来源模式  : Git 历史提交"
+    echo "  来源提交  : $COMMIT_SHA"
+    echo "  来源文件  : $SOURCE_FILE"
+fi
 
 command -v git >/dev/null 2>&1 || { echo "错误: 未安装 git" >&2; exit 1; }
 command -v git-lfs >/dev/null 2>&1 || { echo "错误: 未安装 git-lfs，无法正确处理底座 LFS" >&2; exit 1; }
@@ -201,14 +219,20 @@ if ! run_as_sdk_user "git -C $(esc_q "$REPO_DIR") rev-parse --is-inside-work-tre
     exit 1
 fi
 
-# Resolve full commit SHA & verify source file exists in that commit
-FULL_SHA="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") rev-parse --verify $(esc_q "${COMMIT_SHA}^{commit}")" 2>/dev/null || true)"
-[[ -n "$FULL_SHA" ]] || { echo "错误: 提交不存在: $COMMIT_SHA" >&2; exit 1; }
-SHORT_SHA="${FULL_SHA:0:7}"
+FULL_SHA=""
+SHORT_SHA=""
+if [[ "$SOURCE_MODE" == "commit" ]]; then
+    FULL_SHA="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") rev-parse --verify $(esc_q "${COMMIT_SHA}^{commit}")" 2>/dev/null || true)"
+    [[ -n "$FULL_SHA" ]] || { echo "错误: 提交不存在: $COMMIT_SHA" >&2; exit 1; }
+    SHORT_SHA="${FULL_SHA:0:7}"
 
-if ! run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -e $(esc_q "${FULL_SHA}:${SOURCE_FILE}") 2>/dev/null"; then
-    echo "错误: 提交 ${SHORT_SHA} 中不存在文件: ${SOURCE_FILE}" >&2
-    exit 1
+    if ! run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -e $(esc_q "${FULL_SHA}:${SOURCE_FILE}") 2>/dev/null"; then
+        echo "错误: 提交 ${SHORT_SHA} 中不存在文件: ${SOURCE_FILE}" >&2
+        exit 1
+    fi
+else
+    SHORT_SHA="$(date +%Y%m%d)"
+    SOURCE_FILE="$(basename "$LOCAL_FILE")"
 fi
 
 if [[ -z "$GIT_AUTHOR_NAME" ]]; then
@@ -224,10 +248,18 @@ fi
 echo "  Git 身份  : ${GIT_AUTHOR_NAME} <${GIT_AUTHOR_EMAIL}>"
 
 if [[ -z "$BASE_LABEL" ]]; then
-    BASE_LABEL="${TARGET_BRANCH} @ ${SHORT_SHA} ($(basename "$SOURCE_FILE"))"
+    if [[ "$SOURCE_MODE" == "local" ]]; then
+        BASE_LABEL="${TARGET_BRANCH} @ local ($(basename "$LOCAL_FILE"))"
+    else
+        BASE_LABEL="${TARGET_BRANCH} @ ${SHORT_SHA} ($(basename "$SOURCE_FILE"))"
+    fi
 fi
 if [[ -z "$COMMIT_MSG" ]]; then
-    COMMIT_MSG="chore(base): 基于 ${SHORT_SHA} ($(basename "$SOURCE_FILE")) 建立分支底座"
+    if [[ "$SOURCE_MODE" == "local" ]]; then
+        COMMIT_MSG="chore(base): 导入本地镜像 $(basename "$LOCAL_FILE") 建立分支底座"
+    else
+        COMMIT_MSG="chore(base): 基于 ${SHORT_SHA} ($(basename "$SOURCE_FILE")) 建立分支底座"
+    fi
 fi
 
 # Check free disk space on REPO_DIR filesystem (need at least 8GB for .7z extraction + LFS copy)
@@ -282,66 +314,70 @@ chown_to_sdk_user "${REPO_DIR}/.work"
 rk_emit_stage "base_fetch_lfs"
 echo ""
 echo "============================================================"
-echo "[2/6] 获取来源提交的镜像/归档文件 (Git LFS 智能处理)"
+echo "[2/6] 获取来源镜像/归档文件"
 echo "============================================================"
 
-BLOB_SIZE="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -s $(esc_q "${FULL_SHA}:${SOURCE_FILE}")")"
-IS_LFS=0
-LFS_OID=""
-LFS_SIZE=""
-if [[ "$BLOB_SIZE" -lt 1024 ]]; then
-    POINTER_TEXT="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -p $(esc_q "${FULL_SHA}:${SOURCE_FILE}")")"
-    if printf '%s\n' "$POINTER_TEXT" | grep -q '^version https://git-lfs.github.com/spec/v1'; then
-        IS_LFS=1
-        LFS_OID="$(printf '%s\n' "$POINTER_TEXT" | awk '/^oid sha256:/ {sub(/^oid sha256:/,""); print $1}')"
-        LFS_SIZE="$(printf '%s\n' "$POINTER_TEXT" | awk '/^size / {print $2}')"
-    fi
-fi
-
 SRC_MATERIALIZED=""
-if [[ $IS_LFS -eq 1 ]]; then
-    [[ -n "$LFS_OID" ]] || { echo "错误: 无法解析 LFS 指针 OID" >&2; exit 1; }
-    LFS_OBJ_PATH="${REPO_DIR}/.git/lfs/objects/${LFS_OID:0:2}/${LFS_OID:2:2}/${LFS_OID}"
-    echo "  检测到 Git LFS 对象: oid=${LFS_OID:0:12}... size=${LFS_SIZE} bytes"
-
-    NEED_FETCH=1
-    if [[ -f "$LFS_OBJ_PATH" ]]; then
-        ACTUAL_SZ="$(stat -c%s "$LFS_OBJ_PATH" 2>/dev/null || echo 0)"
-        if [[ -z "$LFS_SIZE" || "$ACTUAL_SZ" == "$LFS_SIZE" ]]; then
-            echo "  ✓ 命中本地 Git LFS 缓存对象，无需重复下载"
-            NEED_FETCH=0
-        else
-            echo "  ! 本地 LFS 缓存大小不匹配 (${ACTUAL_SZ} != ${LFS_SIZE})，将重新拉取"
+if [[ "$SOURCE_MODE" == "local" ]]; then
+    SRC_MATERIALIZED="$LOCAL_FILE"
+    echo "  ✓ 使用宿主机本地文件: ${LOCAL_FILE} ($(stat -c%s "$LOCAL_FILE" 2>/dev/null || echo '?') bytes)"
+else
+    BLOB_SIZE="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -s $(esc_q "${FULL_SHA}:${SOURCE_FILE}")")"
+    IS_LFS=0
+    LFS_OID=""
+    LFS_SIZE=""
+    if [[ "$BLOB_SIZE" -lt 1024 ]]; then
+        POINTER_TEXT="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -p $(esc_q "${FULL_SHA}:${SOURCE_FILE}")")"
+        if printf '%s\n' "$POINTER_TEXT" | grep -q '^version https://git-lfs.github.com/spec/v1'; then
+            IS_LFS=1
+            LFS_OID="$(printf '%s\n' "$POINTER_TEXT" | awk '/^oid sha256:/ {sub(/^oid sha256:/,""); print $1}')"
+            LFS_SIZE="$(printf '%s\n' "$POINTER_TEXT" | awk '/^size / {print $2}')"
         fi
     fi
 
-    if [[ $NEED_FETCH -eq 1 ]]; then
-        echo "  正在从 origin 仅拉取该提交的指定 LFS 文件: ${SOURCE_FILE} ..."
-        ASK_PFX="$(git_askpass_prefix)"
-        if ! run_as_sdk_user "${ASK_PFX}git -C $(esc_q "$REPO_DIR") lfs fetch origin $(esc_q "$FULL_SHA") -I $(esc_q "$SOURCE_FILE")"; then
-            echo "错误: git lfs fetch 拉取失败！若远端需要 HTTP 认证，请在界面中填写 Git 用户名与密码后重试。" >&2
+    if [[ $IS_LFS -eq 1 ]]; then
+        [[ -n "$LFS_OID" ]] || { echo "错误: 无法解析 LFS 指针 OID" >&2; exit 1; }
+        LFS_OBJ_PATH="${REPO_DIR}/.git/lfs/objects/${LFS_OID:0:2}/${LFS_OID:2:2}/${LFS_OID}"
+        echo "  检测到 Git LFS 对象: oid=${LFS_OID:0:12}... size=${LFS_SIZE} bytes"
+
+        NEED_FETCH=1
+        if [[ -f "$LFS_OBJ_PATH" ]]; then
+            ACTUAL_SZ="$(stat -c%s "$LFS_OBJ_PATH" 2>/dev/null || echo 0)"
+            if [[ -z "$LFS_SIZE" || "$ACTUAL_SZ" == "$LFS_SIZE" ]]; then
+                echo "  ✓ 命中本地 Git LFS 缓存对象，无需重复下载"
+                NEED_FETCH=0
+            else
+                echo "  ! 本地 LFS 缓存大小不匹配 (${ACTUAL_SZ} != ${LFS_SIZE})，将重新拉取"
+            fi
+        fi
+
+        if [[ $NEED_FETCH -eq 1 ]]; then
+            echo "  正在从 origin 仅拉取该提交的指定 LFS 文件: ${SOURCE_FILE} ..."
+            ASK_PFX="$(git_askpass_prefix)"
+            if ! run_as_sdk_user "${ASK_PFX}git -C $(esc_q "$REPO_DIR") lfs fetch origin $(esc_q "$FULL_SHA") -I $(esc_q "$SOURCE_FILE")"; then
+                echo "错误: git lfs fetch 拉取失败！若远端需要 HTTP 认证，请在界面中填写 Git 用户名与密码后重试。" >&2
+                exit 1
+            fi
+            if [[ ! -f "$LFS_OBJ_PATH" ]]; then
+                echo "  尝试按提交引用补充拉取 LFS 对象..."
+                run_as_sdk_user "${ASK_PFX}git -C $(esc_q "$REPO_DIR") lfs fetch origin $(esc_q "$FULL_SHA")"
+            fi
+            [[ -f "$LFS_OBJ_PATH" ]] || { echo "错误: LFS 拉取后仍未找到对象文件: $LFS_OBJ_PATH" >&2; exit 1; }
+        fi
+
+        echo "  正在校验 LFS 源文件完整性 (SHA-256)..."
+        GOT_OID="$(sha256sum "$LFS_OBJ_PATH" | awk '{print $1}')"
+        if [[ "$GOT_OID" != "$LFS_OID" ]]; then
+            echo "错误: LFS 对象 SHA-256 校验失败 (期望 ${LFS_OID}, 实际 ${GOT_OID})" >&2
             exit 1
         fi
-        if [[ ! -f "$LFS_OBJ_PATH" ]]; then
-            # Fallback: try fetching without -I filter for the single commit in case pathspec differs
-            echo "  尝试按提交引用补充拉取 LFS 对象..."
-            run_as_sdk_user "${ASK_PFX}git -C $(esc_q "$REPO_DIR") lfs fetch origin $(esc_q "$FULL_SHA")"
-        fi
-        [[ -f "$LFS_OBJ_PATH" ]] || { echo "错误: LFS 拉取后仍未找到对象文件: $LFS_OBJ_PATH" >&2; exit 1; }
+        SRC_MATERIALIZED="$LFS_OBJ_PATH"
+        echo "  ✓ LFS 源文件校验通过"
+    else
+        echo "  检测到普通 Git 对象 (非 LFS, ${BLOB_SIZE} bytes)，正在导出到临时目录..."
+        SRC_MATERIALIZED="${WORK_TMP}/$(basename "$SOURCE_FILE")"
+        run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -p $(esc_q "${FULL_SHA}:${SOURCE_FILE}") > $(esc_q "$SRC_MATERIALIZED")"
     fi
-
-    echo "  正在校验 LFS 源文件完整性 (SHA-256)..."
-    GOT_OID="$(sha256sum "$LFS_OBJ_PATH" | awk '{print $1}')"
-    if [[ "$GOT_OID" != "$LFS_OID" ]]; then
-        echo "错误: LFS 对象 SHA-256 校验失败 (期望 ${LFS_OID}, 实际 ${GOT_OID})" >&2
-        exit 1
-    fi
-    SRC_MATERIALIZED="$LFS_OBJ_PATH"
-    echo "  ✓ LFS 源文件校验通过"
-else
-    echo "  检测到普通 Git 对象 (非 LFS, ${BLOB_SIZE} bytes)，正在导出到临时目录..."
-    SRC_MATERIALIZED="${WORK_TMP}/$(basename "$SOURCE_FILE")"
-    run_as_sdk_user "git -C $(esc_q "$REPO_DIR") cat-file -p $(esc_q "${FULL_SHA}:${SOURCE_FILE}") > $(esc_q "$SRC_MATERIALIZED")"
 fi
 
 rk_emit_stage "base_extract"
@@ -540,7 +576,7 @@ fi
 echo "  ✓ 暂存区 LFS 指针验证通过 (${STAGED_SIZE} bytes -> oid sha256:${FINAL_SHA256:0:12}...)"
 
 # Optionally remove the old archive from current branch HEAD (history keeps it intact)
-if [[ $REMOVE_OLD_ARCHIVE -eq 1 && "$SOURCE_FILE" != "$BASE_REL_PATH" ]]; then
+if [[ "$SOURCE_MODE" == "commit" && $REMOVE_OLD_ARCHIVE -eq 1 && "$SOURCE_FILE" != "$BASE_REL_PATH" ]]; then
     if run_as_sdk_user "git -C $(esc_q "$REPO_DIR") ls-files --error-unmatch $(esc_q "$SOURCE_FILE") >/dev/null 2>&1"; then
         echo "  正在从当前分支移除旧归档 ${SOURCE_FILE}（历史提交仍完整保留）..."
         run_as_sdk_user "git -C $(esc_q "$REPO_DIR") rm -f -- $(esc_q "$SOURCE_FILE")"

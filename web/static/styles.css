@@ -602,6 +602,38 @@ tr:hover td { background: rgba(255,255,255,0.02); }
   gap: 12px; flex-wrap: wrap; background: var(--bg-elev); flex-shrink: 0;
 }
 .mt-6 { margin-top: 6px; }
+.bm-src-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.bm-src-tab {
+  padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--bg-sub); color: var(--muted); cursor: pointer; font-size: 12.5px; text-align: center;
+}
+.bm-src-tab:hover { color: var(--text); border-color: var(--border-hi); }
+.bm-src-tab.active { background: rgba(59,130,246,0.18); border-color: var(--primary); color: #fff; font-weight: 600; }
+
+/* Visual KO Configurator */
+.kc-preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.kc-preset-card {
+  padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--bg-sub); cursor: pointer; text-align: left; color: var(--text);
+  display: flex; flex-direction: column; gap: 4px;
+}
+.kc-preset-card:hover { border-color: var(--primary); background: rgba(59,130,246,0.1); }
+.kc-preset-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.kc-scanned-list {
+  max-height: 150px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px;
+  border: 1px solid var(--border); border-radius: 7px; padding: 6px; background: var(--bg-elev);
+}
+.kc-scan-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; border-radius: 5px; font-size: 12px; background: var(--bg-sub);
+  border: 1px solid transparent;
+}
+.kc-scan-row:hover { border-color: var(--border-hi); }
+.kc-rules-list { display: flex; flex-direction: column; gap: 6px; }
+.kc-rule-row {
+  display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) auto; gap: 6px; align-items: center;
+}
+.kc-rule-row input { font-family: var(--mono); font-size: 12px; }
 
 @media (max-width: 1024px) {
   .grid-3, .grid-2, .mode-tabs, .jobs-split, .cfg-split, .fs-body, .bm-body { grid-template-columns: 1fr; }

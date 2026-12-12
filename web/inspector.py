@@ -225,6 +225,13 @@ def can_edit_profile(prof: Dict[str, Any], user: Optional[Dict[str, Any]]) -> bo
     return role == "admin" or (bool(owner) and owner == uname)
 
 
+def can_operate_repo(prof: Dict[str, Any], user: Optional[Dict[str, Any]]) -> bool:
+    """Any authenticated user who can view a Profile (own private or team public) may operate its linked ROOTFS_REPO branch."""
+    if not user:
+        return False
+    return can_view_profile(prof, user.get("username"))
+
+
 def _acquire_brief_lock(kind: str, target: str, meta: Dict[str, str]) -> Tuple[int, Path]:
     """Acquire an exclusive non-blocking flock matching lib_lock.sh naming for short git ops."""
     LOCK_DIR.mkdir(parents=True, exist_ok=True)
@@ -374,6 +381,9 @@ def inspect_git_repo(repo_dir: str, user: str) -> Dict[str, Any]:
         "commit_subject": "",
         "dirty_count": 0,
         "dirty_preview": [],
+        "upstream": "",
+        "ahead": 0,
+        "behind": 0,
         "local_user_name": "",
         "local_user_email": "",
         "origin_url": "",
@@ -402,7 +412,19 @@ def inspect_git_repo(repo_dir: str, user: str) -> Dict[str, Any]:
     if p_st.returncode == 0:
         lines = [ln for ln in p_st.stdout.splitlines() if ln.strip()]
         info["dirty_count"] = len(lines)
-        info["dirty_preview"] = lines[:20]
+        info["dirty_preview"] = lines[:60]
+
+    p_up = run_as_user(user, ["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], timeout=5)
+    if p_up.returncode == 0 and p_up.stdout.strip():
+        info["upstream"] = p_up.stdout.strip()
+        p_ab = run_as_user(user, ["git", "-C", repo_dir, "rev-list", "--left-right", "--count", "HEAD...@{u}"], timeout=10)
+        if p_ab.returncode == 0:
+            cols = p_ab.stdout.strip().split()
+            if len(cols) == 2 and cols[0].isdigit() and cols[1].isdigit():
+                info["ahead"] = int(cols[0])
+                info["behind"] = int(cols[1])
+    elif info["branch"] and info["branch"] != "HEAD":
+        info["ahead"] = -1  # Local branch has no upstream tracking yet
 
     # Strictly read --local .git/config ONLY (never fallback to ~/.gitconfig)
     p_un = run_as_user(user, ["git", "-C", repo_dir, "config", "--local", "user.name"], timeout=5)
@@ -559,6 +581,7 @@ class Inspector:
                 continue
             item = dict(p)
             item["can_edit"] = can_edit_profile(p, user) if user else False
+            item["can_operate_repo"] = can_operate_repo(p, user) if user else False
             if item.get("ROOTFS_REPO") and not item.get("parse_error"):
                 refs = self.check_repo_references(item["ROOTFS_REPO"], viewer_username=uname, exclude_profile_id=item["id"])
                 item["repo_shared_others"] = [r for r in refs if not r["same_owner"]]
@@ -579,6 +602,7 @@ class Inspector:
         if user is not None and not can_view_profile(prof, user.get("username")):
             raise PermissionError("无权访问该私有 Profile")
         prof["can_edit"] = can_edit_profile(prof, user) if user else False
+        prof["can_operate_repo"] = can_operate_repo(prof, user) if user else False
         return prof
 
     def _render_profile_content(
@@ -892,10 +916,12 @@ class Inspector:
         base_image: str,
         base_label: str = "",
         base_sha256: str = "",
+        auto_commit: bool = False,
+        commit_msg: str = "",
         user: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         prof = self.get_profile(profile_id, user=user)
-        if user is not None and not (can_edit_profile(prof, user) or user.get("role") == "admin"):
+        if user is not None and not can_operate_repo(prof, user):
             raise PermissionError("无权修改该 Profile 关联数据仓的 base.conf")
         repo_dir = prof.get("ROOTFS_REPO", "")
         if not repo_dir or not os.path.isdir(repo_dir):
@@ -903,6 +929,11 @@ class Inspector:
         base_image = (base_image or "").strip()
         if not base_image or any(c in base_image for c in ("\n", "\r", "`", "$")):
             raise ValueError("底座路径 (BASE_IMAGE) 不能为空或包含非法字符")
+        if auto_commit and user is not None:
+            g_name = str(user.get("git_name") or "").strip()
+            g_email = str(user.get("git_email") or "").strip()
+            if not g_name or not g_email:
+                raise ValueError("当前登录账号未设置 Git 姓名与邮箱，无法自动提交 base.conf，请先完善个人偏好设置。")
 
         lock_fd, _ = _acquire_brief_lock(
             "repo",
@@ -920,7 +951,7 @@ class Inspector:
         try:
             conf_path = Path(repo_dir) / "base.conf"
             backup_path = ""
-            if conf_path.is_file():
+            if conf_path.is_file() and not auto_commit:
                 stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
                 bak = Path(f"{conf_path}.bak.{stamp}")
                 shutil.copy2(str(conf_path), str(bak))
@@ -946,7 +977,34 @@ class Inspector:
             os.replace(str(tmp_out), str(conf_path))
             os.chmod(str(conf_path), 0o644)
             chown_to_user(conf_path, prof["SDK_USER"])
-            return {"ok": True, "base_info": self.inspect_base_conf(repo_dir), "backup_path": backup_path}
+
+            committed = False
+            commit_sha = ""
+            if auto_commit:
+                sdk_user = prof["SDK_USER"]
+                g_name = str((user or {}).get("git_name") or sdk_user).strip()
+                g_email = str((user or {}).get("git_email") or f"{sdk_user}@localhost").strip()
+                msg = (commit_msg or "").strip() or f"chore(base): 更新底座配置 ({os.path.basename(base_image)})"
+                run_as_user(sdk_user, ["git", "-C", repo_dir, "add", "--", "base.conf"], timeout=15)
+                p_diff = run_as_user(sdk_user, ["git", "-C", repo_dir, "diff", "--cached", "--quiet", "--", "base.conf"], timeout=10)
+                if p_diff.returncode != 0:
+                    p_ci = run_as_user(
+                        sdk_user,
+                        ["git", "-C", repo_dir, "-c", f"user.name={g_name}", "-c", f"user.email={g_email}", "commit", "-m", msg, "--", "base.conf"],
+                        timeout=30,
+                    )
+                    if p_ci.returncode != 0:
+                        raise RuntimeError(f"base.conf 已保存，但自动 Git 提交失败: {(p_ci.stderr or p_ci.stdout).strip()}")
+                    committed = True
+                    p_sha = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], timeout=10)
+                    commit_sha = p_sha.stdout.strip()
+            return {
+                "ok": True,
+                "base_info": self.inspect_base_conf(repo_dir),
+                "backup_path": backup_path,
+                "committed": committed,
+                "commit_sha": commit_sha,
+            }
         finally:
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -1042,6 +1100,88 @@ class Inspector:
             if p.returncode != 0:
                 err = (p.stderr or p.stdout or "").strip()
                 raise RuntimeError(f"git fetch origin 失败: {err or '认证失败或远端不可达'}")
+            return {
+                "ok": True,
+                "kind": kind,
+                "output": (p.stdout + "\n" + p.stderr).strip(),
+                "git": inspect_git_repo(repo_dir, sdk_user),
+            }
+        finally:
+            if secret_dir:
+                shutil.rmtree(str(secret_dir), ignore_errors=True)
+            if lock_fd >= 0:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    os.close(lock_fd)
+                except Exception:
+                    pass
+
+    def git_push(
+        self,
+        profile_id: str,
+        kind: str = "repo",
+        user: Optional[Dict[str, Any]] = None,
+        git_user: str = "",
+        git_password: str = "",
+    ) -> Dict[str, Any]:
+        if kind not in ("kernel", "repo"):
+            raise ValueError("kind 必须为 kernel 或 repo")
+        prof = self.get_profile(profile_id, user=user)
+        if user is not None and not can_operate_repo(prof, user):
+            raise PermissionError("无权推送该 Profile 关联的仓库")
+        sdk_user = prof["SDK_USER"]
+        actor = (user.get("username") if user else "") or sdk_user
+        if kind == "kernel":
+            repo_dir = prof.get("SDK_KERNEL_GIT_DIR", "")
+            lock_kind, lock_target = "sdk", prof.get("SDK_DIR", "")
+        else:
+            repo_dir = prof.get("ROOTFS_REPO", "")
+            lock_kind, lock_target = "repo", repo_dir
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError(f"仓库目录不存在: {repo_dir}")
+
+        lock_fd = -1
+        secret_dir = None
+        if lock_target:
+            lock_fd, _ = _acquire_brief_lock(
+                lock_kind,
+                lock_target,
+                {
+                    "PID": str(os.getpid()),
+                    "USER": actor,
+                    "PROFILE": prof["PROFILE_NAME"],
+                    "PROFILE_KEY": prof["profile_safe"],
+                    "SDK_DIR": prof.get("SDK_DIR", ""),
+                    "REPO_DIR": prof.get("ROOTFS_REPO", ""),
+                    "STARTED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "STAGE": f"git_push_{kind}",
+                },
+            )
+        try:
+            env_extra: Dict[str, str] = {"GIT_TERMINAL_PROMPT": "0"}
+            if git_password:
+                secret_dir = Path(tempfile.mkdtemp(prefix="rk_push_sec_", dir="/tmp"))
+                os.chmod(str(secret_dir), 0o711)
+                askpass = secret_dir / "askpass.sh"
+                u_q = shlex.quote(git_user)
+                p_q = shlex.quote(git_password)
+                askpass.write_text(
+                    "#!/bin/bash\ncase \"$1\" in\n"
+                    f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
+                    f"  *) printf '%s\\n' {p_q} ;;\n"
+                    "esac\n",
+                    encoding="utf-8",
+                )
+                os.chmod(str(askpass), 0o700)
+                chown_to_user(askpass, sdk_user)
+                env_extra["GIT_ASKPASS"] = str(askpass)
+
+            p_up = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], timeout=10)
+            cmd = ["git", "-C", repo_dir, "push"] if (p_up.returncode == 0 and p_up.stdout.strip()) else ["git", "-C", repo_dir, "push", "-u", "origin", "HEAD"]
+            p = run_as_user(sdk_user, cmd, env_extra=env_extra, timeout=600)
+            if p.returncode != 0:
+                err = (p.stderr or p.stdout or "").strip()
+                raise RuntimeError(f"git push 失败: {err or '认证失败或远端不可达'}")
             return {
                 "ok": True,
                 "kind": kind,
@@ -1386,8 +1526,332 @@ class Inspector:
             "total": len(branches),
             "with_base": with_base,
             "without_base": without_base,
+            "lfs_cache": self.inspect_lfs_cache(repo_dir),
             "branches": branches,
         }
+
+    @staticmethod
+    def inspect_lfs_cache(repo_dir: str) -> Dict[str, Any]:
+        """Compute local .git/lfs/objects disk usage & file count quickly."""
+        obj_dir = os.path.join(repo_dir, ".git", "lfs", "objects")
+        total_bytes = 0
+        count = 0
+        if os.path.isdir(obj_dir):
+            stack = [obj_dir]
+            while stack:
+                cur = stack.pop()
+                try:
+                    with os.scandir(cur) as it:
+                        for entry in it:
+                            if entry.is_dir(follow_symlinks=False):
+                                stack.append(entry.path)
+                            elif entry.is_file(follow_symlinks=False):
+                                count += 1
+                                try:
+                                    total_bytes += entry.stat(follow_symlinks=False).st_size
+                                except OSError:
+                                    pass
+                except OSError:
+                    pass
+        return {"total_bytes": total_bytes, "object_count": count}
+
+    def prune_lfs_cache(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Run safe `git lfs prune` (only deletes old local objects already pushed to remote & not needed by HEAD)."""
+        prof = self.get_profile(profile_id, user=user)
+        if user is not None and not can_operate_repo(prof, user):
+            raise PermissionError("无权清理该 Profile 关联数据仓的 LFS 缓存")
+        repo_dir = prof.get("ROOTFS_REPO", "")
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError("当前 Profile 未配置有效的 ROOTFS_REPO 目录")
+        sdk_user = prof["SDK_USER"]
+        actor = (user.get("username") if user else "") or sdk_user
+
+        lock_fd, _ = _acquire_brief_lock(
+            "repo",
+            repo_dir,
+            {
+                "PID": str(os.getpid()),
+                "USER": actor,
+                "PROFILE": prof["PROFILE_NAME"],
+                "PROFILE_KEY": prof["profile_safe"],
+                "REPO_DIR": repo_dir,
+                "STARTED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "STAGE": "lfs_prune",
+            },
+        )
+        try:
+            before = self.inspect_lfs_cache(repo_dir)
+            p = run_as_user(sdk_user, ["git", "-C", repo_dir, "lfs", "prune"], env_extra={"GIT_TERMINAL_PROMPT": "0"}, timeout=300)
+            after = self.inspect_lfs_cache(repo_dir)
+            if p.returncode != 0:
+                err = (p.stderr or p.stdout or "").strip()
+                raise RuntimeError(f"git lfs prune 失败: {err}")
+            freed = max(0, before["total_bytes"] - after["total_bytes"])
+            return {
+                "ok": True,
+                "before": before,
+                "after": after,
+                "freed_bytes": freed,
+                "output": (p.stdout + "\n" + p.stderr).strip(),
+            }
+        finally:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+            except Exception:
+                pass
+
+    def scan_sdk_ko_and_presets(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Return WiFi/common .ko presets with live SDK availability + scanned compiled .ko files + current ko_sync.conf."""
+        prof = self.get_profile(profile_id, user=user)
+        sdk_dir = prof.get("SDK_DIR", "")
+        kgit = prof.get("SDK_KERNEL_GIT_DIR", "") or (os.path.join(sdk_dir, "kernel") if sdk_dir else "")
+        repo_dir = prof.get("ROOTFS_REPO", "")
+        sdk_user = prof["SDK_USER"]
+
+        preset_defs = [
+            {
+                "id": "wifi_brcmf",
+                "name": "WiFi · Broadcom brcmfmac 驱动",
+                "desc": "适用于 brcmutil.ko + brcmfmac.ko 方案（RK3588 / RK3568 通用，放 /root/）",
+                "mode": "rules",
+                "rules": [
+                    {"src": "kernel/drivers/net/wireless/broadcom/brcm80211/brcmutil/brcmutil.ko", "dst": "/root/brcmutil.ko"},
+                    {"src": "kernel/drivers/net/wireless/broadcom/brcm80211/brcmfmac/brcmfmac.ko", "dst": "/root/brcmfmac.ko"},
+                ],
+            },
+            {
+                "id": "wifi_dhd",
+                "name": "WiFi · DHD 驱动 (dhd-cyw43430)",
+                "desc": "适用于 rockchip_wlan/dhd-cyw43430.ko 方案（RK3568 / RK3588 通用，放 /root/）",
+                "mode": "rules",
+                "rules": [
+                    {"src": "kernel/drivers/net/wireless/rockchip_wlan/dhd-cyw43430/dhd-cyw43430.ko", "dst": "/root/dhd-cyw43430.ko"},
+                ],
+            },
+            {
+                "id": "wifi_cyw43438",
+                "name": "WiFi · Infineon CYW43438 驱动",
+                "desc": "适用于 rockchip_wlan/infineon/cyw43438.ko 方案（放 /root/）",
+                "mode": "rules",
+                "rules": [
+                    {"src": "kernel/drivers/net/wireless/rockchip_wlan/infineon/cyw43438/cyw43438.ko", "dst": "/root/cyw43438.ko"},
+                ],
+            },
+            {
+                "id": "wifi_aic8800",
+                "name": "WiFi6 · AIC8800 驱动 (3 模块)",
+                "desc": "适用于 aic8800_bsp / aic8800_btlpm / aic8800_fdrv（放 /root/）",
+                "mode": "rules",
+                "rules": [
+                    {"src": "kernel/drivers/net/wireless/aic8800/aic8800_bsp/aic8800_bsp.ko", "dst": "/root/aic8800_bsp.ko"},
+                    {"src": "kernel/drivers/net/wireless/aic8800/aic8800_btlpm/aic8800_btlpm.ko", "dst": "/root/aic8800_btlpm.ko"},
+                    {"src": "kernel/drivers/net/wireless/aic8800/aic8800_fdrv/aic8800_fdrv.ko", "dst": "/root/aic8800_fdrv.ko"},
+                ],
+            },
+            {
+                "id": "none",
+                "name": "无独立 .ko（WiFi 内核 built-in / 显式跳过）",
+                "desc": "写入 NONE，明确告知工具本分支不需要同步任何独立 .ko 模块",
+                "mode": "none",
+                "rules": [],
+            },
+        ]
+
+        presets = []
+        for pdef in preset_defs:
+            item = dict(pdef)
+            if pdef["mode"] == "none":
+                item["available_count"] = 0
+                item["total_count"] = 0
+            else:
+                avail = 0
+                for r in pdef["rules"]:
+                    if sdk_dir and os.path.isfile(os.path.join(sdk_dir, r["src"])):
+                        avail += 1
+                item["available_count"] = avail
+                item["total_count"] = len(pdef["rules"])
+            presets.append(item)
+
+        # Scan compiled non-DVB .ko files in SDK kernel/drivers
+        scanned_kos: List[Dict[str, Any]] = []
+        drivers_dir = os.path.join(kgit, "drivers") if kgit else ""
+        if sdk_dir and drivers_dir and os.path.isdir(drivers_dir):
+            found_paths: List[str] = []
+            for root_p, dirs, files in os.walk(drivers_dir):
+                # Skip noisy media/dvb modules
+                dirs[:] = [d for d in dirs if not d.startswith("dvb") and d != ".git"]
+                for fn in files:
+                    if fn.endswith(".ko"):
+                        found_paths.append(os.path.join(root_p, fn))
+            # Sort wireless first, then alphabetical
+            found_paths.sort(key=lambda fp: (0 if "/wireless/" in fp else 1, fp))
+            for fp in found_paths[:120]:
+                try:
+                    st = os.stat(fp)
+                    sz = st.st_size
+                    mt = datetime.fromtimestamp(st.st_mtime).astimezone().strftime("%Y-%m-%d %H:%M")
+                except OSError:
+                    sz = 0
+                    mt = ""
+                rel = os.path.relpath(fp, sdk_dir).replace("\\", "/")
+                bname = os.path.basename(fp)
+                scanned_kos.append({
+                    "rel_path": rel,
+                    "name": bname,
+                    "is_wireless": ("/wireless/" in fp),
+                    "size_bytes": sz,
+                    "mtime": mt,
+                    "default_dst": f"/root/{bname}",
+                })
+
+        # Parse current repo ko_sync.conf
+        ko_conf_exists = False
+        ko_conf_is_none = False
+        ko_conf_rules: List[Dict[str, str]] = []
+        ko_conf_raw = ""
+        if repo_dir and os.path.isdir(repo_dir):
+            kf = Path(repo_dir) / "ko_sync.conf"
+            if kf.is_file():
+                ko_conf_exists = True
+                ko_conf_raw = kf.read_text(encoding="utf-8", errors="replace")
+                for raw in ko_conf_raw.splitlines():
+                    line = raw.split("#", 1)[0].strip()
+                    if not line:
+                        continue
+                    if line.upper() == "NONE":
+                        ko_conf_is_none = True
+                        ko_conf_rules = []
+                        break
+                    if ":" in line and not line.startswith("KO_SYNC_MAP"):
+                        src_p, dst_p = line.split(":", 1)
+                        ko_conf_rules.append({"src": src_p.strip(), "dst": dst_p.strip()})
+
+        repo_git = inspect_git_repo(repo_dir, sdk_user) if repo_dir else {}
+        kernel_git = inspect_git_repo(kgit, sdk_user) if kgit else {}
+        return {
+            "sdk_dir": sdk_dir,
+            "repo_dir": repo_dir,
+            "kernel_branch": kernel_git.get("branch", ""),
+            "repo_branch": repo_git.get("branch", ""),
+            "ko_conf_exists": ko_conf_exists,
+            "ko_conf_is_none": ko_conf_is_none,
+            "ko_conf_rules": ko_conf_rules,
+            "ko_conf_raw": ko_conf_raw,
+            "presets": presets,
+            "scanned_kos": scanned_kos,
+        }
+
+    def save_ko_sync_conf(
+        self,
+        profile_id: str,
+        mode: str,
+        rules: List[Dict[str, str]],
+        auto_commit: bool = True,
+        commit_msg: str = "",
+        user: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Write declarative ko_sync.conf in ROOTFS_REPO and optionally commit it cleanly as an independent commit."""
+        prof = self.get_profile(profile_id, user=user)
+        if user is not None and not can_operate_repo(prof, user):
+            raise PermissionError("无权修改该 Profile 关联数据仓的 ko_sync.conf")
+        repo_dir = prof.get("ROOTFS_REPO", "")
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError("该 Profile 未配置有效的 ROOTFS_REPO 目录")
+        if mode not in ("rules", "none"):
+            raise ValueError("mode 必须为 rules 或 none")
+
+        lines = [
+            "# 当前分支专属内核模块 (.ko) 同步配置（随 Git 分支切换自动生效）",
+            "# 格式: <SDK相对路径或通配符>:<目标rootfs绝对路径或目录/>；写 NONE 表示跳过同步",
+        ]
+        clean_rules: List[Tuple[str, str]] = []
+        if mode == "none":
+            lines.append("NONE")
+        else:
+            if not rules:
+                raise ValueError("请至少配置一条 .ko 同步规则，或选择“无独立 .ko (NONE)”")
+            bad_chars = ("\n", "\r", "\x00", "`", "$", ";", "&", "|", "<", ">")
+            for item in rules:
+                src = str((item or {}).get("src") or "").strip()
+                dst = str((item or {}).get("dst") or "").strip()
+                if not src or not dst:
+                    raise ValueError("每条 .ko 规则的源路径与板端目标路径均不能为空")
+                if any(c in src or c in dst for c in bad_chars) or ".." in src or ".." in dst:
+                    raise ValueError(f"规则含非法字符或路径穿越: {src}:{dst}")
+                if not dst.startswith("/"):
+                    raise ValueError(f"板端目标路径必须以 / 开头: {dst}")
+                clean_rules.append((src, dst))
+                lines.append(f"{src}:{dst}")
+
+        if auto_commit and user is not None:
+            g_name = str(user.get("git_name") or "").strip()
+            g_email = str(user.get("git_email") or "").strip()
+            if not g_name or not g_email:
+                raise ValueError("当前登录账号未设置 Git 姓名与邮箱，无法自动提交 ko_sync.conf，请先完善个人偏好设置。")
+
+        sdk_user = prof["SDK_USER"]
+        actor = (user.get("username") if user else "") or sdk_user
+        lock_fd, _ = _acquire_brief_lock(
+            "repo",
+            repo_dir,
+            {
+                "PID": str(os.getpid()),
+                "USER": actor,
+                "PROFILE": prof["PROFILE_NAME"],
+                "PROFILE_KEY": prof["profile_safe"],
+                "REPO_DIR": repo_dir,
+                "STARTED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "STAGE": "save_ko_sync_conf",
+            },
+        )
+        try:
+            ko_path = Path(repo_dir) / "ko_sync.conf"
+            content = "\n".join(lines) + "\n"
+            tmp = ko_path.with_name("ko_sync.conf.tmp")
+            tmp.write_text(content, encoding="utf-8")
+            os.replace(str(tmp), str(ko_path))
+            os.chmod(str(ko_path), 0o644)
+            chown_to_user(ko_path, sdk_user)
+
+            committed = False
+            commit_sha = ""
+            if auto_commit:
+                g_name = str((user or {}).get("git_name") or sdk_user).strip()
+                g_email = str((user or {}).get("git_email") or f"{sdk_user}@localhost").strip()
+                if not commit_msg.strip():
+                    if mode == "none":
+                        commit_msg = "chore(ko): 配置当前分支无独立 .ko 模块 (NONE)"
+                    else:
+                        names = ", ".join(os.path.basename(s) for s, _ in clean_rules[:3])
+                        commit_msg = f"chore(ko): 配置当前分支 .ko 同步规则 ({names})"
+                run_as_user(sdk_user, ["git", "-C", repo_dir, "add", "--", "ko_sync.conf"], timeout=15)
+                p_diff = run_as_user(sdk_user, ["git", "-C", repo_dir, "diff", "--cached", "--quiet", "--", "ko_sync.conf"], timeout=10)
+                if p_diff.returncode != 0:
+                    p_ci = run_as_user(
+                        sdk_user,
+                        ["git", "-C", repo_dir, "-c", f"user.name={g_name}", "-c", f"user.email={g_email}", "commit", "-m", commit_msg.strip(), "--", "ko_sync.conf"],
+                        timeout=30,
+                    )
+                    if p_ci.returncode != 0:
+                        raise RuntimeError(f"ko_sync.conf 已保存，但自动 Git 提交失败: {(p_ci.stderr or p_ci.stdout).strip()}")
+                    committed = True
+                    p_sha = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], timeout=10)
+                    commit_sha = p_sha.stdout.strip()
+
+            return {
+                "ok": True,
+                "committed": committed,
+                "commit_sha": commit_sha,
+                "ko_preview": self.preview_ko_rules(profile_id, user=user),
+                "repo_git": inspect_git_repo(repo_dir, sdk_user),
+            }
+        finally:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+            except Exception:
+                pass
 
     def inspect_branch_base_commits(
         self,
@@ -2102,7 +2566,7 @@ done
                 "name": f"{prof['PROFILE_NAME']} / ko_sync.conf",
                 "profile_id": prof["id"],
                 "path": str(ko_file),
-                "writable": bool(prof.get("can_edit", False) or (user and user.get("role") == "admin")),
+                "writable": bool(prof.get("can_operate_repo", False)),
                 "exists": ko_file.is_file(),
             })
         return items
@@ -2129,7 +2593,7 @@ done
         if key.startswith("ko_sync:"):
             pid = key[len("ko_sync:"):]
             prof = self.get_profile(pid, user=user)
-            if user is not None and not (can_edit_profile(prof, user) or user.get("role") == "admin"):
+            if user is not None and not can_operate_repo(prof, user):
                 raise PermissionError("无权修改该数据仓的 ko_sync.conf")
             repo_dir = prof.get("ROOTFS_REPO", "")
             if not repo_dir or not os.path.isdir(repo_dir):
@@ -2157,7 +2621,7 @@ done
         # Verify visibility on linked profile
         pid = key[len("ko_sync:"):]
         prof = self.get_profile(pid, user=user)
-        writable = bool(can_edit_profile(prof, user) or (user and user.get("role") == "admin"))
+        writable = bool(can_operate_repo(prof, user)) if user is not None else True
         if path.is_file():
             content = path.read_text(encoding="utf-8", errors="replace")
         else:

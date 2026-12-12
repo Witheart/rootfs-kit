@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .auth import chown_to_invoker, now_iso
-from .inspector import Inspector, can_edit_profile, chown_to_user, probe_resource_lock
+from .inspector import Inspector, can_operate_repo, chown_to_user, probe_resource_lock
 
 EVENT_MARKER = "@@RK_EVENT@@"
 
@@ -620,8 +620,8 @@ class JobManager:
                 pass_file_path.write_text(board_password + "\n", encoding="utf-8")
                 os.chmod(str(pass_file_path), 0o600)
 
-            if auto_push and git_push_password:
-                # Allow SDK_USER to execute askpass inside secret_dir
+            if git_push_password:
+                # Allow SDK_USER to execute askpass inside secret_dir (used for BOTH auto-push AND on-demand LFS pull)
                 os.chmod(str(secret_dir), 0o711)
                 askpass_path = secret_dir / "git_askpass.sh"
                 # Safe single-quoted shell script returning username/password by prompt
@@ -758,7 +758,7 @@ class JobManager:
         if not profile_id:
             raise ValueError("必须指定 profile_id")
         prof = self.inspector.get_profile(profile_id, user=user)
-        if not (can_edit_profile(prof, user) or user.get("role") == "admin"):
+        if not can_operate_repo(prof, user):
             raise PermissionError("无权为该 Profile 关联的数据仓建立分支底座")
 
         repo_dir = prof.get("ROOTFS_REPO", "")
@@ -766,6 +766,10 @@ class JobManager:
             raise FileNotFoundError("该 Profile 未配置有效的 ROOTFS_REPO 目录")
 
         branch = str(params.get("branch") or "").strip()
+        source_mode = str(params.get("source_mode") or "").strip()
+        local_file = str(params.get("local_file") or "").strip()
+        if not source_mode:
+            source_mode = "local" if local_file else "commit"
         commit_sha = str(params.get("commit_sha") or "").strip()
         source_file = str(params.get("source_file") or "").strip()
         base_label = str(params.get("base_label") or "").strip()
@@ -778,10 +782,21 @@ class JobManager:
 
         if not branch or not re.match(r"^[A-Za-z0-9._/-]+$", branch) or ".." in branch or branch.startswith("/") or branch.endswith("/") or branch.startswith("-"):
             raise ValueError("非法的分支名")
-        if not commit_sha or not re.match(r"^[0-9a-fA-F]{7,40}$", commit_sha):
-            raise ValueError("非法的提交 SHA")
-        if not source_file or source_file.startswith("/") or ".." in source_file or any(c in source_file for c in ("\n", "\r", "\x00")):
-            raise ValueError("非法的源镜像/归档路径")
+        if source_mode == "local":
+            if not local_file or not os.path.isabs(local_file) or any(c in local_file for c in ("\n", "\r", "\x00")):
+                raise ValueError("本地底座文件路径必须为合法的绝对路径")
+            if not os.path.isfile(local_file):
+                raise FileNotFoundError(f"本地底座文件不存在: {local_file}")
+            if not local_file.lower().endswith((".7z", ".img", ".ext4", ".img.zst", ".ext4.zst")):
+                raise ValueError("本地底座文件仅支持 .img / .ext4 / .7z / .img.zst / .ext4.zst 格式")
+            remove_old_archive = False
+        elif source_mode == "commit":
+            if not commit_sha or not re.match(r"^[0-9a-fA-F]{7,40}$", commit_sha):
+                raise ValueError("非法的提交 SHA")
+            if not source_file or source_file.startswith("/") or ".." in source_file or any(c in source_file for c in ("\n", "\r", "\x00")):
+                raise ValueError("非法的源镜像/归档路径")
+        else:
+            raise ValueError("source_mode 必须为 commit 或 local")
         if not extra_space_mb.isdigit():
             raise ValueError("EXTRA_SPACE_MB 必须为非负整数")
         if any(c in fs_label for c in ("\n", "\r", "`", "$", '"')):
@@ -790,7 +805,10 @@ class JobManager:
             raise ValueError("底座说明标签含非法字符")
 
         if not commit_msg:
-            commit_msg = f"chore(base): 基于 {commit_sha[:7]} ({os.path.basename(source_file)}) 建立分支底座"
+            if source_mode == "local":
+                commit_msg = f"chore(base): 导入本地镜像 {os.path.basename(local_file)} 建立分支底座"
+            else:
+                commit_msg = f"chore(base): 基于 {commit_sha[:7]} ({os.path.basename(source_file)}) 建立分支底座"
 
         git_author_name = str(params.get("git_author_name") or user.get("git_name") or "").strip()
         git_author_email = str(params.get("git_author_email") or user.get("git_email") or "").strip()
@@ -839,10 +857,21 @@ class JobManager:
             prof["file_path"],
             "--branch",
             branch,
-            "--commit",
-            commit_sha,
-            "--source-file",
-            source_file,
+        ]
+        display_argv: List[str] = [
+            "./scripts/init_base.sh",
+            "-p",
+            f"profiles/{prof['file_name']}",
+            "--branch",
+            branch,
+        ]
+        if source_mode == "local":
+            argv.extend(["--local-file", local_file])
+            display_argv.extend(["--local-file", local_file])
+        else:
+            argv.extend(["--commit", commit_sha, "--source-file", source_file])
+            display_argv.extend(["--commit", commit_sha[:12], "--source-file", source_file])
+        argv.extend([
             "--fs-label",
             fs_label,
             "--extra-space-mb",
@@ -853,28 +882,17 @@ class JobManager:
             git_author_email,
             "-m",
             commit_msg,
-        ]
-        display_argv: List[str] = [
-            "./scripts/init_base.sh",
-            "-p",
-            f"profiles/{prof['file_name']}",
-            "--branch",
-            branch,
-            "--commit",
-            commit_sha[:12],
-            "--source-file",
-            source_file,
-            "-m",
-            commit_msg,
-        ]
+        ])
+        display_argv.extend(["-m", commit_msg])
         if base_label:
             argv.extend(["--base-label", base_label])
-        if remove_old_archive:
-            argv.append("--remove-old-archive")
-            display_argv.append("--remove-old-archive")
-        else:
-            argv.append("--keep-old-archive")
-            display_argv.append("--keep-old-archive")
+        if source_mode == "commit":
+            if remove_old_archive:
+                argv.append("--remove-old-archive")
+                display_argv.append("--remove-old-archive")
+            else:
+                argv.append("--keep-old-archive")
+                display_argv.append("--keep-old-archive")
         if auto_push:
             argv.append("--auto-push")
             display_argv.append("--auto-push")
@@ -896,7 +914,7 @@ class JobManager:
             operator=user["username"],
             operator_display=user.get("display_name") or user["username"],
             git_author=git_author_display,
-            board_host=f"{branch} @ {commit_sha[:7]}",
+            board_host=f"{branch} @ {'local' if source_mode == 'local' else commit_sha[:7]}",
             commit_msg=commit_msg,
             cmd_display=cmd_display,
             log_path=log_path,

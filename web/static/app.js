@@ -395,7 +395,7 @@
                 <tr style="cursor:pointer" onclick="window._openJob('${escHtml(j.id)}')">
                   <td class="mono small">${escHtml(j.id)}</td>
                   <td><strong>${escHtml(j.profile_name)}</strong></td>
-                  <td class="small">${escHtml(j.mode)}${j.dry_run ? ' (预检)' : ''}</td>
+                  <td class="small">${escHtml(formatJobMode(j.mode))}${j.dry_run ? ' (预检)' : ''}</td>
                   <td class="small">${escHtml(j.operator_display)}</td>
                   <td>${statusBadgeHtml(j.status)}</td>
                   <td class="small">${escHtml(j.commit_msg)}</td>
@@ -899,13 +899,21 @@
     const noRules = (ko.rule_count === 0 && !ko.explicit_none);
     warnWrap.classList.toggle('hidden', !noRules || !$('wiz-sync-ko').checked);
 
+    const canOpRepo = Boolean(
+      state.currentProfileDetail &&
+      state.currentProfileDetail.profile &&
+      state.currentProfileDetail.profile.can_operate_repo &&
+      state.currentProfileDetail.repo_git &&
+      state.currentProfileDetail.repo_git.is_git
+    );
     let html = `
-      <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap">
+      <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
         <div><strong>.ko 同步规则预览</strong> <span class="muted">(${escHtml(ko.rule_source || '未配置')})</span></div>
-        <div>
+        <div class="inline-action" style="gap:6px;flex-wrap:wrap">
           <span class="badge badge-info">规则 ${ko.rule_count} 条</span>
           <span class="badge badge-success">就绪 ${ko.ok_count}</span>
           ${ko.miss_count ? `<span class="badge badge-warn">待编译/缺失 ${ko.miss_count}</span>` : ''}
+          ${canOpRepo ? `<button type="button" class="btn btn-primary btn-xs" onclick="window._openKoConfigModal()">可视化配置 .ko</button>` : ''}
         </div>
       </div>`;
     if (entries.length) {
@@ -972,25 +980,52 @@
         lkBox.classList.add('hidden');
       }
 
+      // Helper to render ahead/behind badge
+      const setAheadBadge = (el, gi) => {
+        if (!gi || !gi.is_git) {
+          el.className = 'badge hidden';
+          return;
+        }
+        if (gi.ahead === -1) {
+          el.textContent = '未推送远端';
+          el.className = 'badge badge-warn';
+        } else if (gi.ahead > 0 && gi.behind > 0) {
+          el.textContent = `领先 ${gi.ahead} / 落后 ${gi.behind}`;
+          el.className = 'badge badge-warn';
+        } else if (gi.ahead > 0) {
+          el.textContent = `领先远端 ${gi.ahead}`;
+          el.className = 'badge badge-info';
+        } else if (gi.behind > 0) {
+          el.textContent = `落后远端 ${gi.behind}`;
+          el.className = 'badge badge-warn';
+        } else {
+          el.className = 'badge hidden';
+        }
+      };
+
       // Kernel Git
       if (kg && kg.is_git) {
         $('wiz-kernel-cur').textContent = `${kg.branch} @ ${kg.commit}  ${kg.commit_subject || ''}`;
         const dBadge = $('wiz-kernel-dirty');
         if (kg.dirty_count > 0) {
-          dBadge.textContent = `${kg.dirty_count} 项未提交改动`;
+          dBadge.textContent = `${kg.dirty_count} 项未提交改动 ▸`;
           dBadge.className = 'badge badge-warn';
         } else {
           dBadge.textContent = '工作区干净';
           dBadge.className = 'badge badge-success';
         }
+        setAheadBadge($('wiz-kernel-ahead'), kg);
         $('btn-checkout-kernel').disabled = false;
         $('btn-fetch-kernel').disabled = false;
+        $('btn-push-kernel').disabled = false;
         $('btn-new-branch-kernel').disabled = false;
       } else {
         $('wiz-kernel-cur').textContent = p.SDK_DIR ? '未检测到 Kernel Git 仓库' : '无 SDK 模式';
         $('wiz-kernel-dirty').className = 'badge hidden';
+        $('wiz-kernel-ahead').className = 'badge hidden';
         $('btn-checkout-kernel').disabled = true;
         $('btn-fetch-kernel').disabled = true;
+        $('btn-push-kernel').disabled = true;
         $('btn-new-branch-kernel').disabled = true;
       }
       fillBranchSelect($('wiz-kernel-select'), kg);
@@ -1001,20 +1036,24 @@
         $('wiz-repo-cur').textContent = `${rg.branch} @ ${rg.commit}  ${rg.commit_subject || ''}`;
         const rBadge = $('wiz-repo-dirty');
         if (rg.dirty_count > 0) {
-          rBadge.textContent = `${rg.dirty_count} 项未提交改动`;
+          rBadge.textContent = `${rg.dirty_count} 项未提交改动 ▸`;
           rBadge.className = 'badge badge-warn';
         } else {
           rBadge.textContent = '工作区干净';
           rBadge.className = 'badge badge-success';
         }
+        setAheadBadge($('wiz-repo-ahead'), rg);
         $('btn-checkout-repo').disabled = false;
         $('btn-fetch-repo').disabled = false;
+        $('btn-push-repo').disabled = false;
         $('btn-new-branch-repo').disabled = false;
       } else {
         $('wiz-repo-cur').textContent = '未配置 ROOTFS_REPO';
         $('wiz-repo-dirty').className = 'badge hidden';
+        $('wiz-repo-ahead').className = 'badge hidden';
         $('btn-checkout-repo').disabled = true;
         $('btn-fetch-repo').disabled = true;
+        $('btn-push-repo').disabled = true;
         $('btn-new-branch-repo').disabled = true;
       }
       fillBranchSelect($('wiz-repo-select'), rg);
@@ -1028,7 +1067,7 @@
         if (!bi.exists || !bi.base_image) {
           stBadge.textContent = '未配置 base.conf';
           stBadge.className = 'badge badge-warn';
-          $('wiz-base-detail').textContent = '当前分支尚未配置 base.conf 底座，可点击“建立/管理分支底座”选择历史提交一键建底座，或点击“更换底座”手动指定。';
+          $('wiz-base-detail').textContent = '当前分支尚未配置 base.conf 底座，可点击“建立/管理分支底座”选择历史提交或本地镜像一键建底座，或点击“更换底座”手动指定。';
         } else if (!bi.file_exists) {
           stBadge.textContent = '底座文件缺失';
           stBadge.className = 'badge badge-danger';
@@ -1036,20 +1075,25 @@
         } else if (bi.is_lfs_pointer) {
           stBadge.textContent = 'LFS 指针未拉取';
           stBadge.className = 'badge badge-danger';
-          $('wiz-base-detail').textContent = `BASE_IMAGE=${bi.base_image}（当前仅为 LFS 指针文件，点击“拉取底座 LFS”即可按需拉取，构建时也会自动拉取）`;
+          $('wiz-base-detail').textContent = `BASE_IMAGE=${bi.base_image}（当前仅为 LFS 指针文件，点击“拉取底座 LFS”即可按需拉取，或在下方填写 Git 凭据直接构建自动拉取）`;
         } else {
           stBadge.textContent = `就绪 (${formatBytes(bi.file_size_bytes)})`;
           stBadge.className = 'badge badge-success';
           $('wiz-base-detail').textContent = `BASE_IMAGE=${bi.base_image}${bi.base_label ? ` · ${bi.base_label}` : ''}`;
         }
-        const canEditBase = Boolean(p.can_edit || (state.user && state.user.role === 'admin'));
-        $('btn-edit-base-conf').classList.toggle('hidden', !canEditBase);
+        const canOpRepo = Boolean(p.can_operate_repo || p.can_edit || (state.user && state.user.role === 'admin'));
+        $('btn-edit-base-conf').classList.toggle('hidden', !canOpRepo);
         $('btn-pull-base-lfs').classList.toggle('hidden', !bi.is_lfs_pointer);
-        $('btn-open-base-manager').classList.toggle('hidden', !canEditBase);
+        $('btn-open-base-manager').classList.toggle('hidden', !canOpRepo);
+        $('wiz-base-lfs-cred').classList.toggle('hidden', !bi.is_lfs_pointer);
+        if (bi.is_lfs_pointer && !$('wiz-lfs-user').value && state.user && state.user.preferences) {
+          $('wiz-lfs-user').value = state.user.preferences.git_push_user || '';
+        }
         loadBaseBranchSummaryBadge(profileId);
         loadRepoGitLog(profileId);
       } else {
         baseBar.classList.add('hidden');
+        $('wiz-base-lfs-cred').classList.add('hidden');
         $('wiz-uninit-branches-badge').classList.add('hidden');
         $('wiz-git-ref').innerHTML = '<option value="">当前分支最新提交 (HEAD)</option>';
       }
@@ -1163,6 +1207,58 @@
   $('btn-fetch-kernel').addEventListener('click', () => doGitFetch('kernel'));
   $('btn-fetch-repo').addEventListener('click', () => doGitFetch('repo'));
 
+  async function doGitPush(kind) {
+    const pid = $('wiz-profile').value;
+    if (!pid) return;
+    const label = kind === 'kernel' ? 'SDK Kernel' : 'ROOTFS 数据仓';
+    if (!confirm(`确定将当前 ${label} 分支推送到远端 origin 吗？（ROOTFS 数据仓将自动包含 Git LFS 对象上传）`)) return;
+    showToast(`正在推送 ${label} 到远端 origin...`);
+    try {
+      await api(`/api/profiles/${encodeURIComponent(pid)}/git-push`, {
+        method: 'POST',
+        body: { kind },
+      });
+      showToast(`${label} 已推送到远端 origin`);
+      await loadWizardProfileDetail(pid);
+    } catch (err) {
+      if (confirm(`免密推送失败：\n${err.message}\n\n是否临时输入 HTTPS 凭据重试？（密码仅内存生效绝不保存）`)) {
+        const gUser = prompt('请输入 Git 用户名（留空按个人偏好或 URL 默认）：', (state.user && state.user.preferences && state.user.preferences.git_push_user) || '');
+        if (gUser === null) return;
+        const gPass = prompt('请输入 Git 密码 / Token：');
+        if (!gPass) return;
+        try {
+          await api(`/api/profiles/${encodeURIComponent(pid)}/git-push`, {
+            method: 'POST',
+            body: { kind, git_user: gUser.trim(), git_password: gPass },
+          });
+          showToast(`${label} 已通过凭据推送到远端 origin`);
+          await loadWizardProfileDetail(pid);
+        } catch (err2) {
+          showToast(err2.message, 'err');
+        }
+      }
+    }
+  }
+  $('btn-push-kernel').addEventListener('click', () => doGitPush('kernel'));
+  $('btn-push-repo').addEventListener('click', () => doGitPush('repo'));
+
+  function openDirtyModal(kind) {
+    if (!state.currentProfileDetail) return;
+    const gi = kind === 'kernel' ? state.currentProfileDetail.kernel_git : state.currentProfileDetail.repo_git;
+    if (!gi || !gi.dirty_count) return;
+    $('gd-title').textContent = `${kind === 'kernel' ? 'SDK Kernel' : 'ROOTFS 数据仓'} 存在 ${gi.dirty_count} 项未提交改动`;
+    $('gd-path').textContent = `仓库路径: ${gi.path}  |  当前分支: ${gi.branch}`;
+    const lines = gi.dirty_preview || [];
+    if (gi.dirty_count > lines.length) {
+      lines.push(`... 共 ${gi.dirty_count} 项（仅展示前 ${lines.length} 项）`);
+    }
+    $('gd-list').textContent = lines.join('\n') || '(无)';
+    $('git-dirty-modal').classList.remove('hidden');
+  }
+  $('wiz-kernel-dirty').addEventListener('click', () => openDirtyModal('kernel'));
+  $('wiz-repo-dirty').addEventListener('click', () => openDirtyModal('repo'));
+  $('gd-close').addEventListener('click', () => $('git-dirty-modal').classList.add('hidden'));
+
   let _newBranchKind = 'repo';
   function openNewBranchModal(kind) {
     if (!state.currentProfileDetail) return;
@@ -1252,8 +1348,14 @@
     $('bc-image').value = bi.base_image || '';
     $('bc-label').value = bi.base_label || '';
     $('bc-sha256').value = bi.base_sha256 || '';
+    $('bc-auto-commit').checked = true;
+    $('bc-commit-msg').value = '';
+    $('bc-commit-msg-wrap').classList.remove('hidden');
     $('bc-error').classList.add('hidden');
     $('base-conf-modal').classList.remove('hidden');
+  });
+  $('bc-auto-commit').addEventListener('change', () => {
+    $('bc-commit-msg-wrap').classList.toggle('hidden', !$('bc-auto-commit').checked);
   });
   $('bc-close').addEventListener('click', () => $('base-conf-modal').classList.add('hidden'));
   $('bc-cancel').addEventListener('click', () => $('base-conf-modal').classList.add('hidden'));
@@ -1263,17 +1365,201 @@
     const errEl = $('bc-error');
     errEl.classList.add('hidden');
     try {
-      await api(`/api/profiles/${encodeURIComponent(pid)}/base-conf`, {
+      const res = await api(`/api/profiles/${encodeURIComponent(pid)}/base-conf`, {
         method: 'PUT',
         body: {
           base_image: $('bc-image').value.trim(),
           base_label: $('bc-label').value.trim(),
           base_sha256: $('bc-sha256').value.trim(),
+          auto_commit: $('bc-auto-commit').checked,
+          commit_msg: $('bc-commit-msg').value.trim(),
         },
       });
       $('base-conf-modal').classList.add('hidden');
-      showToast('已更新 base.conf 底座配置');
+      showToast(res.committed ? `已更新并提交 base.conf (${res.commit_sha})` : '已更新 base.conf 底座配置');
       await loadWizardProfileDetail(pid);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    }
+  });
+
+  // ---- Visual Branch .ko Configurator (Presets + SDK Scanner + Auto-Commit) ----
+  const kcState = {
+    profileId: '',
+    mode: 'rules', // 'rules' | 'none'
+    rules: [],
+    scanned: [],
+    presets: [],
+  };
+
+  function kcRenderRules() {
+    const isNone = kcState.mode === 'none';
+    $('kc-mode-badge').textContent = isNone ? 'NONE (显式跳过)' : `规则模式 (${kcState.rules.length} 条)`;
+    $('kc-mode-badge').className = `badge ${isNone ? 'badge-warn' : 'badge-info'}`;
+    $('kc-none-banner').classList.toggle('hidden', !isNone);
+    const wrap = $('kc-rules-list');
+    if (isNone) {
+      wrap.innerHTML = '';
+      return;
+    }
+    if (!kcState.rules.length) {
+      wrap.innerHTML = '<div class="muted small" style="padding:10px;border:1px dashed var(--border);border-radius:7px">暂无规则，请点击上方预设、勾选 SDK 扫描结果，或点击“+ 手动添加一行”。</div>';
+      return;
+    }
+    wrap.innerHTML = kcState.rules.map((r, idx) => `
+      <div class="kc-rule-row" data-idx="${idx}">
+        <input type="text" class="kc-src" value="${escHtml(r.src || '')}" placeholder="SDK 相对路径，例如 kernel/drivers/.../xxx.ko" />
+        <input type="text" class="kc-dst" value="${escHtml(r.dst || '')}" placeholder="板端绝对路径，例如 /root/xxx.ko" />
+        <button type="button" class="btn btn-danger btn-xs kc-del-row" data-idx="${idx}">删除</button>
+      </div>`).join('');
+
+    wrap.querySelectorAll('.kc-rule-row').forEach((row) => {
+      const i = Number(row.dataset.idx);
+      row.querySelector('.kc-src').addEventListener('input', (ev) => { kcState.rules[i].src = ev.target.value; });
+      row.querySelector('.kc-dst').addEventListener('input', (ev) => { kcState.rules[i].dst = ev.target.value; });
+      row.querySelector('.kc-del-row').addEventListener('click', () => {
+        kcState.rules.splice(i, 1);
+        kcRenderRules();
+      });
+    });
+  }
+
+  function kcRenderScanned() {
+    const q = ($('kc-scan-filter').value || '').trim().toLowerCase();
+    const list = kcState.scanned.filter((k) => !q || k.rel_path.toLowerCase().includes(q) || k.name.toLowerCase().includes(q));
+    const wrap = $('kc-scanned-list');
+    if (!list.length) {
+      wrap.innerHTML = '<div class="muted small" style="padding:8px">未在当前 SDK kernel/drivers 下扫描到匹配的 .ko 文件（若内核尚未编译，可直接点上方预设或手动添加）。</div>';
+      return;
+    }
+    wrap.innerHTML = list.map((k) => `
+      <div class="kc-scan-row">
+        <div style="min-width:0;flex:1">
+          <div class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(k.rel_path)}">
+            ${k.is_wireless ? '<span class="badge badge-info" style="margin-right:4px">WiFi</span>' : ''}${escHtml(k.rel_path)}
+          </div>
+          <div class="small muted">${formatBytes(k.size_bytes)} · ${escHtml(k.mtime)}</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-xs kc-pick-ko" data-src="${escHtml(k.rel_path)}" data-name="${escHtml(k.name)}">+ 添加</button>
+      </div>`).join('');
+
+    wrap.querySelectorAll('.kc-pick-ko').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const src = btn.dataset.src;
+        const name = btn.dataset.name;
+        const dstDir = $('kc-default-dst-dir').value || '/root/';
+        kcState.mode = 'rules';
+        if (!kcState.rules.some((r) => r.src === src)) {
+          kcState.rules.push({ src, dst: `${dstDir}${name}` });
+        }
+        kcRenderRules();
+      });
+    });
+  }
+
+  async function openKoConfigModal() {
+    const pid = $('wiz-profile').value;
+    if (!pid) return;
+    kcState.profileId = pid;
+    kcState.mode = 'rules';
+    kcState.rules = [];
+    kcState.scanned = [];
+    kcState.presets = [];
+    $('kc-error').classList.add('hidden');
+    $('kc-scan-filter').value = '';
+    $('kc-auto-commit').checked = true;
+    $('kc-commit-msg').value = '';
+    $('kc-commit-msg-wrap').classList.remove('hidden');
+    $('kc-presets').innerHTML = '<div class="muted small">正在探测 SDK 与预设...</div>';
+    $('kc-scanned-list').innerHTML = '<div class="muted small">正在扫描 SDK 已编译 .ko...</div>';
+    $('kc-rules-list').innerHTML = '';
+    $('ko-config-modal').classList.remove('hidden');
+
+    try {
+      const res = await api(`/api/profiles/${encodeURIComponent(pid)}/sdk-ko-scan`);
+      kcState.presets = res.presets || [];
+      kcState.scanned = res.scanned_kos || [];
+      $('kc-branch-badge').textContent = `repo: ${res.repo_branch || '-'} | kernel: ${res.kernel_branch || '-'}`;
+      if (res.ko_conf_is_none) {
+        kcState.mode = 'none';
+        kcState.rules = [];
+      } else {
+        kcState.mode = 'rules';
+        kcState.rules = (res.ko_conf_rules || []).map((r) => ({ src: r.src, dst: r.dst }));
+      }
+
+      $('kc-presets').innerHTML = kcState.presets.map((pr) => {
+        let badgeHtml = '<span class="badge badge-neutral">跳过模式</span>';
+        if (pr.mode !== 'none') {
+          if (pr.available_count === pr.total_count && pr.total_count > 0) {
+            badgeHtml = `<span class="badge badge-success">SDK 已有 ${pr.available_count}/${pr.total_count}</span>`;
+          } else if (pr.available_count > 0) {
+            badgeHtml = `<span class="badge badge-warn">SDK 部分 ${pr.available_count}/${pr.total_count}</span>`;
+          } else {
+            badgeHtml = `<span class="badge badge-neutral">待编译 0/${pr.total_count}</span>`;
+          }
+        }
+        return `
+          <button type="button" class="kc-preset-card" data-pid="${escHtml(pr.id)}">
+            <div class="kc-preset-top">
+              <strong class="small">${escHtml(pr.name)}</strong>
+              ${badgeHtml}
+            </div>
+            <div class="small muted">${escHtml(pr.desc)}</div>
+          </button>`;
+      }).join('');
+
+      $('kc-presets').querySelectorAll('.kc-preset-card').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const pr = kcState.presets.find((x) => x.id === btn.dataset.pid);
+          if (!pr) return;
+          kcState.mode = pr.mode;
+          kcState.rules = (pr.rules || []).map((r) => ({ src: r.src, dst: r.dst }));
+          $('kc-commit-msg').value = pr.mode === 'none'
+            ? 'chore(ko): 配置当前分支无独立 .ko 模块 (NONE)'
+            : `chore(ko): 应用 ${pr.name} 同步规则`;
+          kcRenderRules();
+        });
+      });
+
+      kcRenderScanned();
+      kcRenderRules();
+    } catch (err) {
+      $('kc-error').textContent = err.message;
+      $('kc-error').classList.remove('hidden');
+    }
+  }
+
+  window._openKoConfigModal = openKoConfigModal;
+  $('btn-ko-warn-config').addEventListener('click', openKoConfigModal);
+  $('kc-close').addEventListener('click', () => $('ko-config-modal').classList.add('hidden'));
+  $('kc-cancel').addEventListener('click', () => $('ko-config-modal').classList.add('hidden'));
+  $('kc-scan-filter').addEventListener('input', kcRenderScanned);
+  $('kc-auto-commit').addEventListener('change', () => {
+    $('kc-commit-msg-wrap').classList.toggle('hidden', !$('kc-auto-commit').checked);
+  });
+  $('kc-add-row').addEventListener('click', () => {
+    kcState.mode = 'rules';
+    kcState.rules.push({ src: '', dst: '/root/' });
+    kcRenderRules();
+  });
+  $('kc-save').addEventListener('click', async () => {
+    const errEl = $('kc-error');
+    errEl.classList.add('hidden');
+    try {
+      const res = await api(`/api/profiles/${encodeURIComponent(kcState.profileId)}/ko-sync-conf`, {
+        method: 'POST',
+        body: {
+          mode: kcState.mode,
+          rules: kcState.rules,
+          auto_commit: $('kc-auto-commit').checked,
+          commit_msg: $('kc-commit-msg').value.trim(),
+        },
+      });
+      $('ko-config-modal').classList.add('hidden');
+      showToast(res.committed ? `已保存并独立提交 ko_sync.conf (${res.commit_sha})` : '已保存 ko_sync.conf');
+      await loadWizardProfileDetail(kcState.profileId);
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
@@ -1334,6 +1620,7 @@
     data: null,
     filter: 'all',
     search: '',
+    sourceMode: 'commit', // 'commit' | 'local'
     selectedBranch: null,
     commits: [],
     selectedCommit: null,
@@ -1341,10 +1628,30 @@
     commitSeq: 0,
   };
 
+  function bmSetSourceMode(mode) {
+    bmState.sourceMode = mode;
+    document.querySelectorAll('.bm-src-tab').forEach((t) => t.classList.toggle('active', t.dataset.srcmode === mode));
+    $('bm-commit-panel').classList.toggle('hidden', mode !== 'commit');
+    $('bm-local-panel').classList.toggle('hidden', mode !== 'local');
+    $('bm-remove-old-wrap').classList.toggle('hidden', mode !== 'commit');
+    if (mode === 'local') {
+      const lf = $('bm-local-file').value.trim();
+      if (lf && bmState.selectedBranch) {
+        const bn = lf.split('/').pop();
+        $('bm-base-label').value = `${bmState.selectedBranch.name} @ local (${bn})`;
+        $('bm-commit-msg').value = `chore(base): 导入本地镜像 ${bn} 建立分支底座`;
+      }
+    } else if (bmState.selectedCommit && bmState.selectedFile) {
+      bmApplySelectedCommitAndFile(bmState.selectedCommit, bmState.selectedFile);
+    }
+    bmUpdateCredVisibility();
+    bmUpdateFooterAndSubmit();
+  }
+
   function bmUpdateCredVisibility() {
     const autoPush = $('bm-auto-push').checked;
     let needsLfsFetch = false;
-    if (bmState.selectedCommit && bmState.selectedFile) {
+    if (bmState.sourceMode === 'commit' && bmState.selectedCommit && bmState.selectedFile) {
       const cand = (bmState.selectedCommit.candidates || []).find((c) => c.path === bmState.selectedFile);
       if (cand && cand.is_lfs && !cand.cached_locally) {
         needsLfsFetch = true;
@@ -1366,14 +1673,30 @@
     const author = state.user && state.user.git_name && state.user.git_email
       ? `${state.user.git_name} <${state.user.git_email}>`
       : '未配置 Git 身份';
-    if (!bmState.selectedBranch || !bmState.selectedCommit || !bmState.selectedFile) {
+    if (!bmState.selectedBranch) {
       btn.disabled = true;
-      hint.textContent = `提交身份: ${author} · 请先在右侧选择包含可用镜像/归档的提交`;
+      hint.textContent = `提交身份: ${author} · 请先在左侧选择目标分支`;
       return;
     }
     if (bmState.data && bmState.data.dirty_count > 0) {
       btn.disabled = true;
       hint.textContent = `数据仓存在 ${bmState.data.dirty_count} 项未提交改动，请先清理工作区再建立底座`;
+      return;
+    }
+    if (bmState.sourceMode === 'local') {
+      const lf = $('bm-local-file').value.trim();
+      if (!lf) {
+        btn.disabled = true;
+        hint.textContent = `提交身份: ${author} · 请先选择宿主机本地镜像/归档文件`;
+        return;
+      }
+      btn.disabled = false;
+      hint.textContent = `提交身份: ${author} · 目标: ${bmState.selectedBranch.name} ← 本地文件 ${lf.split('/').pop()}`;
+      return;
+    }
+    if (!bmState.selectedCommit || !bmState.selectedFile) {
+      btn.disabled = true;
+      hint.textContent = `提交身份: ${author} · 请选择包含可用镜像/归档的提交，或切到“从宿主机本地文件导入”`;
       return;
     }
     btn.disabled = false;
@@ -1577,11 +1900,15 @@
     bmState.commits = [];
     bmState.filter = 'all';
     bmState.search = '';
+    bmState.sourceMode = 'commit';
     $('bm-branch-search').value = '';
+    $('bm-local-file').value = '';
     $('bm-git-user').value = (state.user && state.user.preferences && state.user.preferences.git_push_user) || '';
     $('bm-git-pass').value = '';
     $('bm-auto-push').checked = false;
     $('bm-error').classList.add('hidden');
+    $('bm-lfs-cache-badge').classList.add('hidden');
+    bmSetSourceMode('commit');
     document.querySelectorAll('.bm-tab').forEach((t) => t.classList.toggle('active', t.dataset.filter === 'all'));
     $('bm-summary-badges').textContent = '正在扫描所有分支...';
     $('bm-repo-path').textContent = '';
@@ -1597,6 +1924,11 @@
       $('bm-repo-path').textContent = `ROOTFS 数据仓: ${res.repo_dir}（当前分支: ${res.current_branch}）`;
       $('bm-summary-badges').innerHTML =
         `共 <strong>${res.total}</strong> 个分支 · <span class="badge badge-success">已建底座 ${res.with_base}</span> <span class="badge badge-warn">未建底座 ${res.without_base}</span>`;
+      if (res.lfs_cache) {
+        const cb = $('bm-lfs-cache-badge');
+        cb.textContent = `本地 LFS 缓存: ${formatBytes(res.lfs_cache.total_bytes)} (${res.lfs_cache.object_count} 对象)`;
+        cb.classList.remove('hidden');
+      }
       const tabs = document.querySelectorAll('.bm-tab');
       tabs.forEach((t) => {
         if (t.dataset.filter === 'all') t.textContent = `全部 (${res.total})`;
@@ -1636,17 +1968,56 @@
     await openBaseManagerModal();
   });
 
+  $('bm-lfs-prune-btn').addEventListener('click', async () => {
+    if (!bmState.profileId) return;
+    if (!confirm('确定执行 git lfs prune 清理旧缓存吗？\n（仅清理已推送到远端且不再被当前 HEAD 引用的旧 LFS 缓存对象，安全无损）')) return;
+    try {
+      const res = await api(`/api/profiles/${encodeURIComponent(bmState.profileId)}/lfs-prune`, { method: 'POST', body: {} });
+      showToast(`LFS 缓存清理完成，释放 ${formatBytes(res.freed_bytes)}（剩余 ${formatBytes(res.after.total_bytes)}）`);
+      await openBaseManagerModal();
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  });
+
+  document.querySelectorAll('.bm-src-tab').forEach((tab) => {
+    tab.addEventListener('click', () => bmSetSourceMode(tab.dataset.srcmode));
+  });
+  $('bm-local-file').addEventListener('input', () => {
+    const lf = $('bm-local-file').value.trim();
+    if (lf && bmState.selectedBranch && bmState.sourceMode === 'local') {
+      const bn = lf.split('/').pop();
+      $('bm-base-label').value = `${bmState.selectedBranch.name} @ local (${bn})`;
+      $('bm-commit-msg').value = `chore(base): 导入本地镜像 ${bn} 建立分支底座`;
+    }
+    bmUpdateFooterAndSubmit();
+  });
+  $('bm-local-file').addEventListener('change', () => {
+    $('bm-local-file').dispatchEvent(new Event('input'));
+  });
+
   $('bm-submit').addEventListener('click', async () => {
     const errEl = $('bm-error');
     errEl.classList.add('hidden');
-    if (!bmState.selectedBranch || !bmState.selectedCommit || !bmState.selectedFile) {
-      errEl.textContent = '请先选择目标分支与包含有效镜像/归档的提交。';
+    if (!bmState.selectedBranch) {
+      errEl.textContent = '请先在左侧选择目标分支。';
       errEl.classList.remove('hidden');
       return;
     }
     const branch = bmState.selectedBranch.name;
-    const sha = bmState.selectedCommit.sha;
-    const srcFile = bmState.selectedFile;
+    const mode = bmState.sourceMode;
+    const localFile = $('bm-local-file').value.trim();
+    if (mode === 'local') {
+      if (!localFile) {
+        errEl.textContent = '请先选择宿主机本地镜像或归档文件。';
+        errEl.classList.remove('hidden');
+        return;
+      }
+    } else if (!bmState.selectedCommit || !bmState.selectedFile) {
+      errEl.textContent = '请先选择包含有效镜像/归档的历史提交，或切换到“从宿主机本地文件导入”。';
+      errEl.classList.remove('hidden');
+      return;
+    }
     const commitMsg = $('bm-commit-msg').value.trim();
     if (!commitMsg) {
       errEl.textContent = '请填写独立提交说明。';
@@ -1654,37 +2025,46 @@
       return;
     }
     const autoPush = $('bm-auto-push').checked;
+    const srcDesc = mode === 'local'
+      ? `宿主机本地文件 (${localFile})`
+      : `${bmState.selectedCommit.short_sha} (${bmState.selectedFile})`;
     const confirmLines = [
       `即将为分支 "${branch}" 建立底座并生成独立 Git 提交：`,
-      `• 来源提交: ${bmState.selectedCommit.short_sha} (${srcFile})`,
-      `• 自动处理: 按需拉取 LFS → 解压校验 ext4 → 存入 base/ → 写 base.conf & .gitattributes`,
-      `• 移除旧归档: ${$('bm-remove-old').checked ? '是（历史提交仍完整保留）' : '否（保留原文件）'}`,
+      `• 来源: ${srcDesc}`,
+      `• 自动处理: ${mode === 'local' ? '读取本地文件' : '按需拉取 LFS'} → 解压校验 ext4 → 存入 base/ → 写 base.conf & .gitattributes`,
+      mode === 'commit' ? `• 移除旧归档: ${$('bm-remove-old').checked ? '是（历史提交仍完整保留）' : '否（保留原文件）'}` : null,
       `• 自动推送远端: ${autoPush ? '是（含 Git LFS 上传）' : '否（仅提交到本地分支）'}`,
       ``,
       `确定立即启动后台任务吗？`,
-    ];
+    ].filter((x) => x !== null);
     if (!confirm(confirmLines.join('\n'))) return;
 
     $('bm-submit').disabled = true;
     try {
+      const reqBody = {
+        branch,
+        source_mode: mode,
+        base_label: $('bm-base-label').value.trim(),
+        commit_msg: commitMsg,
+        auto_push: autoPush,
+        git_user: $('bm-git-user').value.trim(),
+        git_password: $('bm-git-pass').value,
+      };
+      if (mode === 'local') {
+        reqBody.local_file = localFile;
+      } else {
+        reqBody.commit_sha = bmState.selectedCommit.sha;
+        reqBody.source_file = bmState.selectedFile;
+        reqBody.remove_old_archive = $('bm-remove-old').checked;
+      }
       const res = await api(`/api/profiles/${encodeURIComponent(bmState.profileId)}/init-base`, {
         method: 'POST',
-        body: {
-          branch,
-          commit_sha: sha,
-          source_file: srcFile,
-          base_label: $('bm-base-label').value.trim(),
-          remove_old_archive: $('bm-remove-old').checked,
-          commit_msg: commitMsg,
-          auto_push: autoPush,
-          git_user: $('bm-git-user').value.trim(),
-          git_password: $('bm-git-pass').value,
-        },
+        body: reqBody,
       });
       $('bm-git-pass').value = '';
       $('base-manager-modal').classList.add('hidden');
       showToast(`已启动建底座任务 #${res.job.id} (${branch})`);
-      switchView('jobs', res.job.id);
+      switchView('jobs', { jobId: res.job.id });
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
@@ -1739,8 +2119,8 @@
       auto_push: $('wiz-auto-push').checked,
       git_author_name: $('wiz-git-name').value.trim(),
       git_author_email: $('wiz-git-email').value.trim(),
-      git_push_user: $('wiz-git-push-user').value.trim(),
-      git_push_password: $('wiz-git-push-pass').value,
+      git_push_user: $('wiz-git-push-user').value.trim() || $('wiz-lfs-user').value.trim(),
+      git_push_password: $('wiz-git-push-pass').value || $('wiz-lfs-pass').value,
       commit_msg: $('wiz-commit-msg').value.trim(),
     };
 
@@ -1749,6 +2129,7 @@
       // Clear ephemeral passwords immediately
       $('wiz-board-pass').value = '';
       $('wiz-git-push-pass').value = '';
+      $('wiz-lfs-pass').value = '';
       showToast(dryRun ? '已启动只读预检任务' : '已启动正式构建发布任务');
       switchView('jobs');
       await loadJobs();
