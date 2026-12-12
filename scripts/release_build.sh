@@ -1043,10 +1043,167 @@ prepare_source() {
     esac
 }
 
+offline_purge_dpkg_pkg() {
+    local root="$1"
+    local pkg="$2"
+    python3 - "$root" "$pkg" <<'PY'
+import os, pathlib, sys
+
+root = pathlib.Path(sys.argv[1]).resolve()
+pkg = sys.argv[2].strip()
+info_dir = root / "var" / "lib" / "dpkg" / "info"
+list_file = info_dir / f"{pkg}.list"
+
+removed_files = 0
+removed_stanza = False
+
+# 1. Delete files & symlinks recorded in dpkg .list (never escaping root, never removing shared system dirs)
+pkg_private_roots = ("/usr/local/sunlogin", "/opt/todesk")
+if list_file.is_file():
+    lines = [ln.strip() for ln in list_file.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    dirs_to_prune = []
+    for rel in lines:
+        if rel in ("/", "/."):
+            continue
+        norm = "/" + rel.lstrip("/")
+        target = root / norm.lstrip("/")
+        try:
+            # Check parent stays inside root without following leaf symlink
+            if not str(target.parent.resolve()).startswith(str(root)):
+                continue
+        except OSError:
+            continue
+        if target.is_symlink() or target.is_file():
+            try:
+                target.unlink()
+                removed_files += 1
+            except OSError:
+                pass
+        elif target.is_dir():
+            if any(norm == pr or norm.startswith(pr + "/") for pr in pkg_private_roots):
+                dirs_to_prune.append(target)
+    for d in sorted(dirs_to_prune, key=lambda x: len(str(x)), reverse=True):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+
+# 2. Remove dpkg info metadata files for pkg (e.g. .list, .md5sums, .postinst, .prerm, .postrm, .conffiles)
+if info_dir.is_dir():
+    for f in info_dir.iterdir():
+        if f.name == pkg or f.name.startswith(f"{pkg}.") or f.name.startswith(f"{pkg}:"):
+            try:
+                f.unlink()
+                removed_files += 1
+            except OSError:
+                pass
+
+# 3. Strip pkg stanza from var/lib/dpkg/status and status-old cleanly
+for st_name in ("status", "status-old"):
+    st_file = root / "var" / "lib" / "dpkg" / st_name
+    if not st_file.is_file():
+        continue
+    raw = st_file.read_text(encoding="utf-8", errors="replace")
+    stanzas = raw.split("\n\n")
+    kept = []
+    changed = False
+    for st in stanzas:
+        if not st.strip():
+            continue
+        pkg_line = ""
+        for ln in st.splitlines():
+            if ln.startswith("Package:"):
+                pkg_line = ln.split(":", 1)[1].strip()
+                break
+        if pkg_line == pkg:
+            changed = True
+            if st_name == "status":
+                removed_stanza = True
+            continue
+        kept.append(st.strip("\n"))
+    if changed:
+        new_text = ("\n\n".join(kept) + "\n\n") if kept else ""
+        st_file.write_text(new_text, encoding="utf-8")
+
+if removed_files > 0 or removed_stanza:
+    print(f"  [封板清理] 已离线卸载 {pkg}（移除 {removed_files} 项文件/元数据，dpkg status={'已清理' if removed_stanza else '无记录'}）")
+PY
+}
+
+seal_firstboot_remote_tools() {
+    local root="$1"
+    local sealed_any=0
+
+    # 1. Sunlogin: only offline-purge when /opt/firstboot/sunloginclient.deb is present for firstboot reinstall
+    if [[ -f "${root}/opt/firstboot/sunloginclient.deb" ]]; then
+        sealed_any=1
+        offline_purge_dpkg_pkg "$root" "sunloginclient"
+        rm -rf "${root}/usr/local/sunlogin" \
+               "${root}/etc/orayconfig.conf" \
+               "${root}/var/log/sunlogin" \
+               "${root}/var/log/sunlogin_firstboot_install.log" \
+               "${root}/etc/systemd/system/runsunloginclient.service" \
+               "${root}/etc/systemd/system/multi-user.target.wants/runsunloginclient.service" \
+               "${root}/etc/init/runsunloginclient.conf" \
+               "${root}/etc/xdg/autostart/sunlogin.desktop" \
+               "${root}/root/.sunlogin" \
+               "${root}/etc/sunlogin_firstboot_done" 2>/dev/null || true
+        for uh in "${root}"/home/*; do
+            [[ -d "$uh" ]] || continue
+            rm -rf "${uh}/.sunlogin" "${uh}/.config/autostart/sunlogin.desktop" 2>/dev/null || true
+        done
+        echo "  [封板清理] 检测到 /opt/firstboot/sunloginclient.deb：已清理向日葵残留配置/日志/自启与标记（保留安装包与服务延迟补丁）"
+    fi
+
+    # 2. ToDesk: only offline-purge when /opt/firstboot/todesk.deb is present for firstboot reinstall
+    if [[ -f "${root}/opt/firstboot/todesk.deb" ]]; then
+        sealed_any=1
+        offline_purge_dpkg_pkg "$root" "todesk"
+        rm -rf "${root}/opt/todesk" \
+               "${root}/etc/todesk/reg.conf" \
+               "${root}/var/log/todesk" \
+               "${root}/var/log/todesk_firstboot_install.log" \
+               "${root}/etc/systemd/system/todeskd.service" \
+               "${root}/etc/systemd/system/multi-user.target.wants/todeskd.service" \
+               "${root}/etc/xdg/autostart/todesk.desktop" \
+               "${root}/root/.local/share/todesk" \
+               "${root}/etc/todesk_firstboot_done" 2>/dev/null || true
+        for uh in "${root}"/home/*; do
+            [[ -d "$uh" ]] || continue
+            rm -rf "${uh}/.local/share/todesk" "${uh}/.config/autostart/todesk.desktop" 2>/dev/null || true
+        done
+        echo "  [封板清理] 检测到 /opt/firstboot/todesk.deb：已清理 ToDesk 残留配置/日志/自启与标记（保留安装包）"
+    fi
+
+    # 3. dummy0 random MAC patch: clear golden-board generated 10-dummy0.link so each flashed board generates its own MAC
+    if [[ -f "${root}/usr/local/sbin/sunlogin-dummy0-mac.sh" || -f "${root}/etc/systemd/system/sunlogin-dummy0-mac.service" ]]; then
+        if ls "${root}/etc/systemd/network/10-dummy0.link"* >/dev/null 2>&1; then
+            rm -f "${root}/etc/systemd/network/10-dummy0.link" "${root}/etc/systemd/network/10-dummy0.link.bak"* 2>/dev/null || true
+            echo "  [封板清理] 已清除母机 dummy0 固定 MAC (10-dummy0.link)，新烧录板卡首次开机将自动生成独立 MAC"
+        fi
+    fi
+
+    # 4. Ensure desktop user autostart directory exists with original numeric UID:GID
+    if [[ $sealed_any -eq 1 && -d "${root}/home/user" ]]; then
+        local u_uid_gid
+        u_uid_gid="$(stat -c '%u:%g' "${root}/home/user" 2>/dev/null || true)"
+        mkdir -p "${root}/home/user/.config/autostart"
+        if [[ -n "$u_uid_gid" ]]; then
+            chown "$u_uid_gid" "${root}/home/user/.config" "${root}/home/user/.config/autostart" 2>/dev/null || true
+        fi
+    fi
+
+    # 5. Dynamic CM256/NM372 WiFi firmware symlinks: clean board-specific symlinks when setup_wifi_firmware.sh is present
+    if [[ -f "${root}/usr/local/bin/setup_wifi_firmware.sh" ]]; then
+        rm -f "${root}/vendor/etc/firmware/cyfmac43430-sdio.bin" "${root}/vendor/etc/firmware/cyfmac43430-sdio.txt" 2>/dev/null || true
+    fi
+}
+
 sanitize_board_stage() {
     local root="$1"
     echo "正在执行对齐 hw_export_rootfs 的暂存目录清理..."
     rm -f "${root}/etc/firstboot_done" "${root}/etc/.rootfs_resized" "${root}/etc/todesk/reg.conf"
+    seal_firstboot_remote_tools "$root"
     rm -rf "${root}/var/lib/apt/lists/"* "${root}/var/cache/apt/archives/"*.deb
     rm -rf "${root}/var/lib/snapd/cache/"* 2>/dev/null || true
     rm -rf "${root}/tmp/"* "${root}/tmp/".[!.]* "${root}/tmp/"..?* 2>/dev/null || true
