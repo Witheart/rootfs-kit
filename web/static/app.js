@@ -18,6 +18,10 @@
     editingProfileId: null,
     profileDetailSeq: 0,
     dashboardTimer: null,
+    wizardStep: 1,
+    boardPresets: { subnet_prefix: '', cred_presets: [] },
+    boardIpMode: 'prefix', // 'prefix' | 'full'
+    boardCredPresetId: '', // preset id | 'sshkey' | 'custom'
   };
 
   const $ = (id) => document.getElementById(id);
@@ -476,7 +480,7 @@
     const prefs = state.user.preferences || {};
     $('wiz-git-name').value = state.user.git_name || '';
     $('wiz-git-email').value = state.user.git_email || '';
-    if (prefs.default_board) $('wiz-board-host').value = prefs.default_board;
+    if (prefs.default_board) prefillBoardHostValue(prefs.default_board);
     if (prefs.git_push_user) $('wiz-git-push-user').value = prefs.git_push_user;
     if (typeof prefs.build_uboot === 'boolean') $('wiz-build-uboot').checked = prefs.build_uboot;
     if (typeof prefs.build_kernel === 'boolean') $('wiz-build-kernel').checked = prefs.build_kernel;
@@ -841,7 +845,331 @@
     $('wiz-error').classList.add('hidden');
   }
 
+  // ---- 4-Step Wizard Navigation & Review Summary ----
+  function updateWizardStepSubtitles() {
+    const det = state.currentProfileDetail;
+    const p = det && det.profile;
+    const kg = det && det.kernel_git;
+    const rg = det && det.repo_git;
+    if (p) {
+      $('wiz-step-sub-1').textContent = `${p.PROFILE_NAME}${rg && rg.is_git ? ` · ${rg.branch}` : ''}`;
+    } else {
+      $('wiz-step-sub-1').textContent = 'Profile / 分支 / 底座';
+    }
+    if (state.wizardMode === 'board') {
+      const conn = resolveBoardTarget();
+      $('wiz-step-sub-2').textContent = conn.host ? `直拉 ${conn.host}` : '开发板直拉 (未填 IP)';
+    } else if (state.wizardMode === 'board-img') {
+      const img = $('wiz-board-img').value.trim();
+      $('wiz-step-sub-2').textContent = img ? `本地: ${img.split('/').pop()}` : '本地镜像导入';
+    } else {
+      const ref = $('wiz-git-ref').value;
+      $('wiz-step-sub-2').textContent = ref ? `Git 回溯 ${ref.slice(0, 7)}` : 'Git 还原 HEAD';
+    }
+    const msg = $('wiz-commit-msg').value.trim();
+    $('wiz-step-sub-3').textContent = msg ? msg.split('\n')[0].slice(0, 18) : '编译 / .ko / 版本说明';
+  }
+
+  function setWizardStep(step) {
+    const s = Math.max(1, Math.min(4, Number(step) || 1));
+    state.wizardStep = s;
+    document.querySelectorAll('#wiz-stepper .wiz-step-btn').forEach((btn) => {
+      const n = Number(btn.dataset.step);
+      btn.classList.toggle('active', n === s);
+      btn.classList.toggle('done', n < s);
+    });
+    document.querySelectorAll('.wiz-step-pane').forEach((pane) => {
+      pane.classList.toggle('active', Number(pane.dataset.step) === s);
+    });
+    updateWizardStepSubtitles();
+    if (s === 4) {
+      renderWizardReview();
+    }
+  }
+
+  document.querySelectorAll('#wiz-stepper .wiz-step-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setWizardStep(Number(btn.dataset.step)));
+  });
+  document.querySelectorAll('.wiz-next-btn, .wiz-prev-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setWizardStep(Number(btn.dataset.goto)));
+  });
+
+  // ---- Board IP Prefix / Full Mode & Global Credential Presets ----
+  function getSelectedCredPreset() {
+    const list = (state.boardPresets && state.boardPresets.cred_presets) || [];
+    return list.find((it) => it.id === state.boardCredPresetId) || null;
+  }
+
+  function setBoardIpMode(mode) {
+    const hasPrefix = Boolean(state.boardPresets && state.boardPresets.subnet_prefix);
+    state.boardIpMode = (mode === 'prefix' && hasPrefix) ? 'prefix' : 'full';
+    document.querySelectorAll('#wiz-ip-mode-toggle .seg-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.ipmode === state.boardIpMode);
+    });
+    $('wiz-ip-prefix-wrap').classList.toggle('hidden', state.boardIpMode !== 'prefix');
+    $('wiz-ip-full-wrap').classList.toggle('hidden', state.boardIpMode !== 'full');
+    updateBoardPreview();
+  }
+
+  function selectBoardCredPreset(presetId) {
+    state.boardCredPresetId = presetId;
+    document.querySelectorAll('#wiz-cred-presets .cred-preset-pill').forEach((b) => {
+      b.classList.toggle('active', b.dataset.credid === presetId);
+    });
+    $('wiz-custom-cred-wrap').classList.toggle('hidden', presetId !== 'custom');
+    updateBoardPreview();
+  }
+
+  function renderBoardPresetsUi() {
+    const bp = state.boardPresets || { subnet_prefix: '', cred_presets: [] };
+    const prefix = bp.subnet_prefix || '';
+    const toggleWrap = $('wiz-ip-mode-toggle');
+    if (prefix) {
+      $('wiz-ip-prefix-label').textContent = prefix;
+      toggleWrap.classList.remove('hidden');
+    } else {
+      toggleWrap.classList.add('hidden');
+      state.boardIpMode = 'full';
+    }
+    setBoardIpMode(prefix ? state.boardIpMode : 'full');
+
+    const wrap = $('wiz-cred-presets');
+    const items = bp.cred_presets || [];
+    const pills = items.map((it, idx) => `
+      <button type="button" class="cred-preset-pill" data-credid="${escHtml(it.id)}">
+        <span>${escHtml(it.label)}</span>
+        ${idx === 0 ? '<span class="badge badge-info">默认</span>' : ''}
+      </button>`);
+    pills.push('<button type="button" class="cred-preset-pill" data-credid="sshkey">SSH Key 免密</button>');
+    pills.push('<button type="button" class="cred-preset-pill" data-credid="custom">自定义账户密码</button>');
+    wrap.innerHTML = pills.join('');
+    wrap.querySelectorAll('.cred-preset-pill').forEach((btn) => {
+      btn.addEventListener('click', () => selectBoardCredPreset(btn.dataset.credid));
+    });
+
+    // Default to first configured preset if available, otherwise custom
+    const curValid = state.boardCredPresetId && (
+      state.boardCredPresetId === 'custom' ||
+      state.boardCredPresetId === 'sshkey' ||
+      items.some((x) => x.id === state.boardCredPresetId)
+    );
+    selectBoardCredPreset(curValid ? state.boardCredPresetId : (items.length ? items[0].id : 'custom'));
+  }
+
+  function prefillBoardHostValue(rawHost) {
+    const v = (rawHost || '').trim();
+    if (!v) return;
+    let userPart = '';
+    let hostPart = v;
+    if (v.includes('@')) {
+      const idx = v.indexOf('@');
+      userPart = v.slice(0, idx);
+      hostPart = v.slice(idx + 1);
+    }
+    if (userPart) {
+      $('wiz-board-custom-user').value = userPart;
+    }
+    $('wiz-board-host').value = v;
+    const prefix = (state.boardPresets && state.boardPresets.subnet_prefix) || '';
+    if (prefix && hostPart.startsWith(prefix)) {
+      $('wiz-board-ip-suffix').value = hostPart.slice(prefix.length);
+      setBoardIpMode('prefix');
+    } else if (hostPart) {
+      setBoardIpMode('full');
+    }
+    updateBoardPreview();
+  }
+
+  function resolveBoardTarget() {
+    const preset = getSelectedCredPreset();
+    const pid = state.boardCredPresetId;
+    const user = preset
+      ? preset.user
+      : ($('wiz-board-custom-user').value.trim() || 'root');
+
+    let host = '';
+    if (state.boardIpMode === 'prefix' && state.boardPresets && state.boardPresets.subnet_prefix) {
+      const suf = $('wiz-board-ip-suffix').value.trim();
+      if (suf) {
+        if (suf.includes('@')) {
+          host = suf;
+        } else if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(suf)) {
+          host = `${user}@${suf}`;
+        } else {
+          host = `${user}@${state.boardPresets.subnet_prefix}${suf.replace(/^\.+/, '')}`;
+        }
+      }
+    } else {
+      const raw = $('wiz-board-host').value.trim();
+      if (raw) {
+        host = raw.includes('@') ? raw : `${user}@${raw}`;
+      }
+    }
+
+    let authDesc = '';
+    if (preset) authDesc = `全局预设: ${preset.label}`;
+    else if (pid === 'sshkey') authDesc = 'SSH Key 免密';
+    else authDesc = $('wiz-board-pass').value ? `自定义账户 (${user} / 密码已填写)` : `自定义账户 (${user} / 免密)`;
+
+    return {
+      host,
+      password: pid === 'custom' ? $('wiz-board-pass').value : '',
+      presetId: pid,
+      authDesc,
+    };
+  }
+
+  function updateBoardPreview() {
+    const r = resolveBoardTarget();
+    $('wiz-board-resolved-preview').textContent = r.host
+      ? `目标连接：${r.host}  （${r.authDesc}）`
+      : `目标连接：请填写开发板 IP  （${r.authDesc}）`;
+    updateWizardStepSubtitles();
+  }
+
+  document.querySelectorAll('#wiz-ip-mode-toggle .seg-btn').forEach((b) => {
+    b.addEventListener('click', () => setBoardIpMode(b.dataset.ipmode));
+  });
+  ['wiz-board-ip-suffix', 'wiz-board-host', 'wiz-board-custom-user', 'wiz-board-pass', 'wiz-board-img', 'wiz-commit-msg'].forEach((id) => {
+    $(id).addEventListener('input', updateBoardPreview);
+  });
+
+  async function loadBoardPresets() {
+    try {
+      const res = await api('/api/board-presets');
+      state.boardPresets = {
+        subnet_prefix: res.subnet_prefix || '',
+        cred_presets: res.cred_presets || [],
+      };
+    } catch (_) {
+      state.boardPresets = { subnet_prefix: '', cred_presets: [] };
+    }
+    renderBoardPresetsUi();
+    if ($('wiz-board-host').value && !$('wiz-board-ip-suffix').value) {
+      prefillBoardHostValue($('wiz-board-host').value);
+    }
+  }
+
+  function renderWizardReview() {
+    const det = state.currentProfileDetail || {};
+    const p = det.profile || {};
+    const kg = det.kernel_git || {};
+    const rg = det.repo_git || {};
+    const bi = det.base_info || {};
+    const ko = det.ko_preview || {};
+    const koDet = det.ko_detected || {};
+    const fw = det.firmware_info || {};
+    const mode = state.wizardMode;
+
+    const warns = [];
+    const msg = $('wiz-commit-msg').value.trim();
+    if (!msg) warns.push('⚠ 尚未填写「版本说明」，请返回第 3 步补充。');
+    if (mode === 'board' && !resolveBoardTarget().host) warns.push('⚠ 尚未填写「开发板 IP 地址」，请返回第 2 步填写。');
+    if (mode === 'board-img' && !$('wiz-board-img').value.trim()) warns.push('⚠ 尚未选择「本地镜像路径」，请返回第 2 步选择。');
+    if ($('wiz-sync-ko').checked && ko.rule_count === 0 && !ko.explicit_none && !$('wiz-force-no-ko').checked) {
+      warns.push('⚠ 当前分支尚未配置 .ko 同步规则，且未勾选“强制无 KO 继续”，请返回第 3 步配置。');
+    }
+    if (koDet.mismatch_warning) warns.push(`⚠ ${koDet.mismatch_warning}`);
+    if (bi.is_lfs_pointer && !$('wiz-lfs-pass').value && !$('wiz-git-push-pass').value) {
+      warns.push('ℹ 当前分支底座为 LFS 指针（将优先从本地缓存还原；如未缓存且需认证请在步骤 1 填入凭据或先点“拉取 LFS”）。');
+    }
+    if (det.locks && (det.locks.sdk || det.locks.repo)) {
+      warns.push('🔒 检测到当前 Profile 关联的 SDK 或数据仓正被并发任务占用，正式构建将被拦截。');
+    }
+
+    $('wiz-review-warnings').innerHTML = warns.map((w) =>
+      `<div class="alert ${w.startsWith('ℹ') ? 'alert-info' : 'alert-warn'} small">${escHtml(w)}</div>`
+    ).join('');
+
+    // Build options tags
+    const buildFlags = [
+      $('wiz-build-uboot').checked ? 'U-Boot' : null,
+      $('wiz-build-kernel').checked ? 'Kernel' : null,
+      $('wiz-sync-ko').checked ? '同步 .ko' : null,
+      $('wiz-build-firmware').checked ? `firmware${fw.has_logo_partition ? ' (含 logo)' : ''}` : null,
+      $('wiz-build-updateimg').checked ? 'update.img' : null,
+      $('wiz-backup-existing').checked ? '备份旧镜像' : null,
+      $('wiz-archive-update').checked ? '归档 update.img' : null,
+      $('wiz-archive-rootfs').checked ? '归档 rootfs.ext4' : null,
+    ].filter(Boolean);
+
+    const conn = resolveBoardTarget();
+    const sourceRows = mode === 'board'
+      ? `
+        <div class="review-row"><span class="review-key">来源模式</span><span class="review-val">开发板直拉 (SSH)</span></div>
+        <div class="review-row"><span class="review-key">目标开发板</span><span class="review-val mono">${escHtml(conn.host || '未填写')}</span></div>
+        <div class="review-row"><span class="review-key">认证方式</span><span class="review-val">${escHtml(conn.authDesc)}</span></div>`
+      : (mode === 'board-img'
+        ? `
+          <div class="review-row"><span class="review-key">来源模式</span><span class="review-val">本地镜像导入</span></div>
+          <div class="review-row"><span class="review-key">镜像/目录路径</span><span class="review-val mono">${escHtml($('wiz-board-img').value.trim() || '未填写')}</span></div>`
+        : `
+          <div class="review-row"><span class="review-key">来源模式</span><span class="review-val">Git 离线无板还原</span></div>
+          <div class="review-row"><span class="review-key">目标版本</span><span class="review-val mono">${escHtml($('wiz-git-ref').value || '当前分支 HEAD')}</span></div>`);
+
+    const koSummary = !$('wiz-sync-ko').checked
+      ? '已关闭同步'
+      : (ko.explicit_none
+        ? 'NONE（显式跳过）'
+        : (ko.rule_count > 0 ? `${ko.rule_count} 条规则（就绪 ${ko.ok_count}）` : '未配置规则'));
+
+    const gitAction = mode === 'from-git'
+      ? '仅离线还原（不回写数据仓）'
+      : ($('wiz-no-extract').checked
+        ? '跳过差异提取与提交'
+        : ($('wiz-no-commit').checked
+          ? '仅提取差异，暂不 commit'
+          : ($('wiz-auto-push').checked ? '提取差异 → 提交 → 自动推送 origin' : '提取差异 → 仅本地提交')));
+
+    const authorStr = `${$('wiz-git-name').value.trim() || (state.user && state.user.git_name) || '-'} <${$('wiz-git-email').value.trim() || (state.user && state.user.git_email) || '-'}>`;
+
+    $('wiz-review-grid').innerHTML = `
+      <div class="review-card">
+        <div class="review-card-head">
+          <strong>1. 环境与分支</strong>
+          <button type="button" class="btn btn-ghost btn-xs wiz-jump-btn" data-goto="1">修改</button>
+        </div>
+        <div class="review-row"><span class="review-key">Profile</span><span class="review-val">${escHtml(p.PROFILE_NAME || '-')}</span></div>
+        <div class="review-row"><span class="review-key">SDK Kernel 分支</span><span class="review-val mono">${escHtml(kg.is_git ? `${kg.branch} @ ${kg.commit}` : '无 SDK')}</span></div>
+        <div class="review-row"><span class="review-key">ROOTFS 分支</span><span class="review-val mono">${escHtml(rg.is_git ? `${rg.branch} @ ${rg.commit}` : '未配置')}</span></div>
+        <div class="review-row"><span class="review-key">根文件系统底座</span><span class="review-val mono">${escHtml(bi.base_image || '未配置')}</span></div>
+      </div>
+
+      <div class="review-card">
+        <div class="review-card-head">
+          <strong>2. 镜像来源</strong>
+          <button type="button" class="btn btn-ghost btn-xs wiz-jump-btn" data-goto="2">修改</button>
+        </div>
+        ${sourceRows}
+      </div>
+
+      <div class="review-card">
+        <div class="review-card-head">
+          <strong>3. 编译、.ko 与打包</strong>
+          <button type="button" class="btn btn-ghost btn-xs wiz-jump-btn" data-goto="3">修改</button>
+        </div>
+        <div class="review-row"><span class="review-key">启用的步骤</span><span class="review-val">${escHtml(buildFlags.join(' · ') || '无')}</span></div>
+        <div class="review-row"><span class="review-key">.ko 模块</span><span class="review-val">${escHtml(koSummary)}</span></div>
+        <div class="review-row"><span class="review-key">Git 差异与推送</span><span class="review-val">${escHtml(gitAction)}</span></div>
+        <div class="review-row"><span class="review-key">Git 提交身份</span><span class="review-val mono">${escHtml(authorStr)}</span></div>
+      </div>
+
+      <div class="review-card">
+        <div class="review-card-head">
+          <strong>版本说明 (/etc/buildinfo &amp; commit)</strong>
+          <button type="button" class="btn btn-ghost btn-xs wiz-jump-btn" data-goto="3">修改</button>
+        </div>
+        <div class="review-msg-box">${msg ? escHtml(msg) : '<span class="muted">（尚未填写，请点击右上角“修改”补充）</span>'}</div>
+      </div>
+    `;
+
+    $('wiz-review-grid').querySelectorAll('.wiz-jump-btn').forEach((btn) => {
+      btn.addEventListener('click', () => setWizardStep(Number(btn.dataset.goto)));
+    });
+  }
+
   async function initWizard(preferredProfileId = '') {
+    await loadBoardPresets();
     const d = await api('/api/profiles');
     state.profiles = d.profiles || [];
     const sel = $('wiz-profile');
@@ -859,13 +1187,18 @@
       $('wiz-ko-preview').innerHTML = '';
       $('wiz-ko-none-confirm-wrap').classList.add('hidden');
       $('wiz-kernel-cur').textContent = '未选择 Profile';
+      $('wiz-kernel-subj').textContent = '';
       $('wiz-repo-cur').textContent = '未选择 Profile';
-      $('btn-checkout-kernel').disabled = true;
+      $('wiz-repo-subj').textContent = '';
+      $('btn-pick-kernel-branch').disabled = true;
       $('btn-fetch-kernel').disabled = true;
+      $('btn-push-kernel').disabled = true;
       $('btn-new-branch-kernel').disabled = true;
-      $('btn-checkout-repo').disabled = true;
+      $('btn-pick-repo-branch').disabled = true;
       $('btn-fetch-repo').disabled = true;
+      $('btn-push-repo').disabled = true;
       $('btn-new-branch-repo').disabled = true;
+      setWizardStep(1);
       return;
     }
     sel.innerHTML = state.profiles.map((p) => {
@@ -881,33 +1214,195 @@
       sel.value = prefProf;
     }
     applyUserPreferencesToWizard();
+    setWizardStep(1);
     if (sel.value) {
       await loadWizardProfileDetail(sel.value);
     }
   }
 
-  function fillBranchSelect(selectEl, gitInfo) {
-    if (!gitInfo || !gitInfo.is_git) {
-      selectEl.innerHTML = '<option value="">(非 Git 仓库)</option>';
-      selectEl.disabled = true;
+  // ---- VS Code-style Instant-Search Branch Quick-Pick ----
+  const bpState = {
+    kind: 'repo', // 'kernel' | 'repo'
+    items: [], // flattened { type: 'local'|'remote', value, name, date, commit, subject, isCurrent, tag }
+    filtered: [],
+    focusIdx: 0,
+  };
+
+  function bpHighlightText(text, tokens) {
+    const raw = String(text || '');
+    if (!tokens.length) return escHtml(raw);
+    const escapedTokens = tokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).filter(Boolean);
+    if (!escapedTokens.length) return escHtml(raw);
+    const re = new RegExp(`(${escapedTokens.join('|')})`, 'ig');
+    let out = '';
+    let last = 0;
+    let m;
+    while ((m = re.exec(raw)) !== null) {
+      if (m.index > last) out += escHtml(raw.slice(last, m.index));
+      out += `<span class="bp-hl">${escHtml(m[0])}</span>`;
+      last = m.index + m[0].length;
+      if (m[0].length === 0) break;
+    }
+    if (last < raw.length) out += escHtml(raw.slice(last));
+    return out;
+  }
+
+  function bpRenderList() {
+    const q = ($('bp-search').value || '').trim().toLowerCase();
+    const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+    bpState.filtered = bpState.items.filter((it) => {
+      if (!tokens.length) return true;
+      const hay = `${it.name} ${it.date} ${it.commit} ${it.subject}`.toLowerCase();
+      return tokens.every((tk) => hay.includes(tk));
+    });
+    if (bpState.focusIdx >= bpState.filtered.length) bpState.focusIdx = 0;
+
+    $('bp-count').textContent = tokens.length
+      ? `匹配 ${bpState.filtered.length} / ${bpState.items.length} 个分支`
+      : `共 ${bpState.items.length} 个分支（按最新提交时间倒序）`;
+
+    const wrap = $('bp-list');
+    if (!bpState.filtered.length) {
+      wrap.innerHTML = '<div class="muted small" style="padding:18px;text-align:center">未找到匹配的分支，可尝试其他关键字或点右上角“+ 新分支”。</div>';
       return;
     }
-    selectEl.disabled = false;
-    const opts = [];
-    for (const b of gitInfo.local_branches || []) {
-      const dt = b.date ? ` · ${b.date}` : '';
-      const label = `${b.is_current ? '★ ' : ''}${b.name}${dt} (${b.tag})`;
-      opts.push(`<option value="${escHtml(b.name)}" ${b.is_current ? 'selected' : ''}>${escHtml(label)}</option>`);
-    }
-    if ((gitInfo.remote_only_branches || []).length) {
-      opts.push('<option disabled>── 远端分支（按最新提交时间倒序）──</option>');
-      for (const r of gitInfo.remote_only_branches) {
-        const dt = r.date ? ` · ${r.date}` : '';
-        opts.push(`<option value="${escHtml(r.ref)}">${escHtml(r.ref)}${escHtml(dt)} @ ${escHtml(r.commit)}</option>`);
+
+    let lastGroup = '';
+    const htmlParts = [];
+    bpState.filtered.forEach((it, idx) => {
+      const grp = it.type === 'local' ? '本地分支' : '远端分支（检出自动建跟踪分支）';
+      if (grp !== lastGroup) {
+        htmlParts.push(`<div class="bp-section-label">${grp}</div>`);
+        lastGroup = grp;
       }
+      const badge = it.isCurrent
+        ? '<span class="badge badge-success">当前</span>'
+        : (it.type === 'remote' ? '<span class="badge badge-neutral">远端</span>' : '');
+      htmlParts.push(`
+        <button type="button" class="bp-item ${it.isCurrent ? 'current' : ''} ${idx === bpState.focusIdx ? 'focused' : ''}" data-idx="${idx}">
+          <div class="bp-item-left">
+            <div class="inline-action" style="gap:6px;min-width:0">
+              <span class="bp-item-name">${bpHighlightText(it.name, tokens)}</span>
+              ${badge}
+            </div>
+            ${it.subject ? `<div class="bp-item-subj">${escHtml(it.subject)}</div>` : ''}
+          </div>
+          <div class="bp-item-right">
+            <span>${escHtml(it.commit)}</span>
+            <span>${escHtml(it.date || '')}</span>
+          </div>
+        </button>`);
+    });
+    wrap.innerHTML = htmlParts.join('');
+
+    wrap.querySelectorAll('.bp-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.idx);
+        const target = bpState.filtered[idx];
+        if (target) bpPickBranch(target);
+      });
+    });
+
+    const focusedEl = wrap.querySelector('.bp-item.focused');
+    if (focusedEl) {
+      focusedEl.scrollIntoView({ block: 'nearest' });
     }
-    selectEl.innerHTML = opts.join('');
   }
+
+  function closeBranchPicker() {
+    $('branch-picker-modal').classList.add('hidden');
+  }
+
+  function openBranchPicker(kind) {
+    if (!state.currentProfileDetail) return;
+    const gi = kind === 'kernel' ? state.currentProfileDetail.kernel_git : state.currentProfileDetail.repo_git;
+    if (!gi || !gi.is_git) return;
+    bpState.kind = kind;
+    bpState.items = [];
+    for (const b of gi.local_branches || []) {
+      bpState.items.push({
+        type: 'local',
+        value: b.name,
+        name: b.name,
+        date: b.date || '',
+        commit: b.commit || '',
+        subject: b.subject || '',
+        isCurrent: Boolean(b.is_current),
+        tag: b.tag || '',
+      });
+    }
+    for (const r of gi.remote_only_branches || []) {
+      bpState.items.push({
+        type: 'remote',
+        value: r.ref,
+        name: r.ref,
+        date: r.date || '',
+        commit: r.commit || '',
+        subject: r.subject || '',
+        isCurrent: false,
+        tag: r.tag || '',
+      });
+    }
+    bpState.focusIdx = 0;
+    $('bp-title').textContent = kind === 'kernel' ? 'SDK Kernel 分支' : 'ROOTFS 数据仓分支';
+    $('bp-search').value = '';
+    $('branch-picker-modal').classList.remove('hidden');
+    bpRenderList();
+    setTimeout(() => $('bp-search').focus(), 20);
+  }
+
+  async function bpPickBranch(item) {
+    if (item.isCurrent) {
+      closeBranchPicker();
+      return;
+    }
+    const kind = bpState.kind;
+    closeBranchPicker();
+    await doCheckout(kind, item.value);
+  }
+
+  $('btn-pick-kernel-branch').addEventListener('click', () => openBranchPicker('kernel'));
+  $('btn-pick-repo-branch').addEventListener('click', () => openBranchPicker('repo'));
+  $('bp-close').addEventListener('click', closeBranchPicker);
+  $('branch-picker-modal').addEventListener('click', (e) => {
+    if (e.target === $('branch-picker-modal')) closeBranchPicker();
+  });
+  $('bp-search').addEventListener('input', () => {
+    bpState.focusIdx = 0;
+    bpRenderList();
+  });
+  $('bp-search').addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeBranchPicker();
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (bpState.filtered.length) {
+        bpState.focusIdx = (bpState.focusIdx + 1) % bpState.filtered.length;
+        bpRenderList();
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (bpState.filtered.length) {
+        bpState.focusIdx = (bpState.focusIdx - 1 + bpState.filtered.length) % bpState.filtered.length;
+        bpRenderList();
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const target = bpState.filtered[bpState.focusIdx];
+      if (target) bpPickBranch(target);
+    }
+  });
+  $('bp-new-btn').addEventListener('click', () => {
+    const k = bpState.kind;
+    closeBranchPicker();
+    openNewBranchModal(k);
+  });
+  $('bp-fetch-btn').addEventListener('click', () => withBusyButton($('bp-fetch-btn'), '拉取中...', async () => {
+    const k = bpState.kind;
+    await doGitFetch(k);
+    openBranchPicker(k);
+  }));
 
   function renderKoPreview(ko) {
     const box = $('wiz-ko-preview');
@@ -1079,7 +1574,8 @@
 
       // Kernel Git
       if (kg && kg.is_git) {
-        $('wiz-kernel-cur').textContent = `${kg.branch} @ ${kg.commit}  ${kg.commit_subject || ''}`;
+        $('wiz-kernel-cur').textContent = kg.branch;
+        $('wiz-kernel-subj').textContent = `${kg.commit} · ${kg.commit_subject || ''}`;
         const dBadge = $('wiz-kernel-dirty');
         if (kg.dirty_count > 0) {
           dBadge.textContent = `${kg.dirty_count} 项未提交改动 ▸`;
@@ -1089,25 +1585,26 @@
           dBadge.className = 'badge badge-success';
         }
         setAheadBadge($('wiz-kernel-ahead'), kg);
-        $('btn-checkout-kernel').disabled = false;
+        $('btn-pick-kernel-branch').disabled = false;
         $('btn-fetch-kernel').disabled = false;
         $('btn-push-kernel').disabled = false;
         $('btn-new-branch-kernel').disabled = false;
       } else {
         $('wiz-kernel-cur').textContent = p.SDK_DIR ? '未检测到 Kernel Git 仓库' : '无 SDK 模式';
+        $('wiz-kernel-subj').textContent = '';
         $('wiz-kernel-dirty').className = 'badge hidden';
         $('wiz-kernel-ahead').className = 'badge hidden';
-        $('btn-checkout-kernel').disabled = true;
+        $('btn-pick-kernel-branch').disabled = true;
         $('btn-fetch-kernel').disabled = true;
         $('btn-push-kernel').disabled = true;
         $('btn-new-branch-kernel').disabled = true;
       }
-      fillBranchSelect($('wiz-kernel-select'), kg);
 
       // Repo Git
       const hasRepo = Boolean(rg && rg.is_git);
       if (hasRepo) {
-        $('wiz-repo-cur').textContent = `${rg.branch} @ ${rg.commit}  ${rg.commit_subject || ''}`;
+        $('wiz-repo-cur').textContent = rg.branch;
+        $('wiz-repo-subj').textContent = `${rg.commit} · ${rg.commit_subject || ''}`;
         const rBadge = $('wiz-repo-dirty');
         if (rg.dirty_count > 0) {
           rBadge.textContent = `${rg.dirty_count} 项未提交改动 ▸`;
@@ -1117,20 +1614,20 @@
           rBadge.className = 'badge badge-success';
         }
         setAheadBadge($('wiz-repo-ahead'), rg);
-        $('btn-checkout-repo').disabled = false;
+        $('btn-pick-repo-branch').disabled = false;
         $('btn-fetch-repo').disabled = false;
         $('btn-push-repo').disabled = false;
         $('btn-new-branch-repo').disabled = false;
       } else {
         $('wiz-repo-cur').textContent = '未配置 ROOTFS_REPO';
+        $('wiz-repo-subj').textContent = '';
         $('wiz-repo-dirty').className = 'badge hidden';
         $('wiz-repo-ahead').className = 'badge hidden';
-        $('btn-checkout-repo').disabled = true;
+        $('btn-pick-repo-branch').disabled = true;
         $('btn-fetch-repo').disabled = true;
         $('btn-push-repo').disabled = true;
         $('btn-new-branch-repo').disabled = true;
       }
-      fillBranchSelect($('wiz-repo-select'), rg);
 
       // Base image (base.conf) status bar
       const baseBar = $('wiz-base-info-bar');
@@ -1174,8 +1671,8 @@
 
       // Default board: prefer user account preference, fallback to Profile DEFAULT_BOARD
       const userBoard = (state.user && state.user.preferences && state.user.preferences.default_board) || '';
-      if (!$('wiz-board-host').value) {
-        $('wiz-board-host').value = userBoard || p.DEFAULT_BOARD || '';
+      if (!$('wiz-board-host').value && !$('wiz-board-ip-suffix').value) {
+        prefillBoardHostValue(userBoard || p.DEFAULT_BOARD || '');
       }
 
       // Repo warning (Git author strictly uses logged-in account, never read from repo .git/config)
@@ -1190,6 +1687,10 @@
 
       renderKoPreview(detail.ko_preview);
       syncWizardVisibility();
+      updateWizardStepSubtitles();
+      if (state.wizardStep === 4) {
+        renderWizardReview();
+      }
     } catch (err) {
       showToast(err.message, 'err');
     }
@@ -1213,6 +1714,7 @@
     if (state.currentProfileDetail) {
       renderKoPreview(state.currentProfileDetail.ko_preview);
     }
+    updateWizardStepSubtitles();
   }
 
   $('wiz-profile').addEventListener('change', () => loadWizardProfileDetail($('wiz-profile').value));
@@ -1232,11 +1734,11 @@
     $(id).addEventListener('change', syncWizardVisibility);
   });
 
-  async function doCheckout(kind) {
+  async function doCheckout(kind, target) {
     const pid = $('wiz-profile').value;
-    const target = kind === 'kernel' ? $('wiz-kernel-select').value : $('wiz-repo-select').value;
     if (!pid || !target) return;
     if (!confirm(`确定要将 ${kind === 'kernel' ? 'SDK Kernel' : 'ROOTFS 数据仓'} 切换到分支 "${target}" 吗？`)) return;
+    showToast(`正在切换分支 ${target}...`);
     try {
       await api(`/api/profiles/${encodeURIComponent(pid)}/checkout`, {
         method: 'POST',
@@ -1248,8 +1750,6 @@
       showToast(err.message, 'err');
     }
   }
-  $('btn-checkout-kernel').addEventListener('click', () => withBusyButton($('btn-checkout-kernel'), '切换中...', () => doCheckout('kernel')));
-  $('btn-checkout-repo').addEventListener('click', () => withBusyButton($('btn-checkout-repo'), '切换中...', () => doCheckout('repo')));
 
   async function doGitFetch(kind) {
     const pid = $('wiz-profile').value;
@@ -2202,33 +2702,38 @@
     }
   });
 
-  $('btn-test-board').addEventListener('click', async () => {
+  $('btn-test-board').addEventListener('click', () => withBusyButton($('btn-test-board'), '探测中...', async () => {
     const pid = $('wiz-profile').value || 'default';
-    const host = $('wiz-board-host').value.trim();
-    const pass = $('wiz-board-pass').value;
+    const conn = resolveBoardTarget();
     const out = $('wiz-board-test-result');
-    if (!host) { out.textContent = '请先输入板子 SSH 地址'; return; }
-    out.textContent = '正在探测板子 SSH 连通性...';
+    if (!conn.host) { out.textContent = '请先填写开发板 IP 地址'; return; }
+    out.textContent = `正在探测 ${conn.host} SSH 连通性...`;
     try {
       const r = await api(`/api/profiles/${encodeURIComponent(pid)}/test-board`, {
         method: 'POST',
-        body: { board_host: host, board_password: pass },
+        body: {
+          board_host: conn.host,
+          board_password: conn.password,
+          board_cred_preset_id: conn.presetId,
+        },
       });
       out.textContent = `✓ 连通正常: ${r.hostname} | 内核 ${r.kernel} | ${r.os} | 根分区 ${r.root_df}${r.locked ? ' [⚠ 已被并发任务锁定]' : ''}`;
     } catch (err) {
       out.textContent = `✗ ${err.message}`;
     }
-  });
+  }));
 
   async function submitBuild(dryRun) {
     const errEl = $('wiz-error');
     errEl.classList.add('hidden');
+    const conn = resolveBoardTarget();
     const payload = {
       profile_id: $('wiz-profile').value,
       mode: state.wizardMode,
       dry_run: dryRun,
-      board_host: $('wiz-board-host').value.trim(),
-      board_password: $('wiz-board-pass').value,
+      board_host: conn.host,
+      board_password: conn.password,
+      board_cred_preset_id: conn.presetId,
       board_img: $('wiz-board-img').value.trim(),
       git_ref: $('wiz-git-ref').value,
       output_path: $('wiz-output-path').value.trim(),

@@ -522,6 +522,9 @@ class JobManager:
 
         board_host = str(params.get("board_host") or "").strip()
         board_password = str(params.get("board_password") or "")
+        board_preset_id = str(params.get("board_cred_preset_id") or "").strip()
+        if mode == "board":
+            board_host, board_password = self.inspector.resolve_board_credentials(board_host, board_password, board_preset_id)
         board_img = str(params.get("board_img") or "").strip()
         git_ref = str(params.get("git_ref") or "").strip()
         output_path = str(params.get("output_path") or "").strip()

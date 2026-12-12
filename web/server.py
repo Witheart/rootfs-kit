@@ -311,6 +311,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"user": user, "preferences": user.get("preferences", {})})
                 return
 
+            if path == "/api/board-presets":
+                self._send_json(200, self.ctx.inspector.get_board_presets())
+                return
+
             if path == "/api/dashboard":
                 profiles = self.ctx.inspector.list_profiles(user=user)
                 all_raw = self.ctx.inspector._list_all_profiles_raw()
@@ -710,6 +714,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 body = self._read_json()
                 board_host = str(body.get("board_host") or "")
                 password = str(body.get("board_password") or "")
+                preset_id = str(body.get("board_cred_preset_id") or "")
+                board_host, password = self.ctx.inspector.resolve_board_credentials(board_host, password, preset_id)
                 sdk_user = ""
                 if pid and pid != "default":
                     try:
@@ -822,6 +828,19 @@ class RequestHandler(BaseHTTPRequestHandler):
                 )
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "auth.preferences", {})
                 self._send_json(200, {"ok": True, "user": updated})
+                return
+
+            if path == "/api/board-presets":
+                if user.get("role") != "admin":
+                    self._send_json(403, {"error": "仅管理员可修改全局开发板预设"})
+                    return
+                body = self._read_json()
+                saved = self.ctx.inspector.save_board_presets(
+                    subnet_prefix=str(body.get("subnet_prefix") or ""),
+                    cred_presets=body.get("cred_presets") if isinstance(body.get("cred_presets"), list) else [],
+                )
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "board_presets.update", {"count": len(saved.get("cred_presets", []))})
+                self._send_json(200, {"ok": True, **saved})
                 return
 
             m = re.match(r"^/api/profiles/([^/]+)/base-conf$", path)

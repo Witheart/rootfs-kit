@@ -540,6 +540,101 @@ class Inspector:
         self.tool_dir = tool_dir
         self.profiles_dir = tool_dir / "profiles"
         self.scripts_dir = tool_dir / "scripts"
+        self.board_presets_file = tool_dir / "web" / "data.local" / "board_presets.local.json"
+
+    def _load_board_presets_raw(self) -> Dict[str, Any]:
+        default_data: Dict[str, Any] = {"subnet_prefix": "", "cred_presets": []}
+        if not self.board_presets_file.is_file():
+            return default_data
+        try:
+            raw = json.loads(self.board_presets_file.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return default_data
+            prefix = str(raw.get("subnet_prefix") or "").strip()
+            items = []
+            for idx, it in enumerate(raw.get("cred_presets") or []):
+                if not isinstance(it, dict):
+                    continue
+                pid = str(it.get("id") or f"preset_{idx + 1}").strip()
+                user = str(it.get("user") or "root").strip()
+                pw = str(it.get("password") or "")
+                label = str(it.get("label") or f"{user} / {'****' if pw else '(免密)'}").strip()
+                items.append({"id": pid, "label": label, "user": user, "password": pw})
+            return {"subnet_prefix": prefix, "cred_presets": items}
+        except Exception:
+            return default_data
+
+    def get_board_presets(self) -> Dict[str, Any]:
+        raw = self._load_board_presets_raw()
+        safe_items = [
+            {
+                "id": it["id"],
+                "label": it["label"],
+                "user": it["user"],
+                "has_password": bool(it["password"]),
+            }
+            for it in raw["cred_presets"]
+        ]
+        return {"subnet_prefix": raw["subnet_prefix"], "cred_presets": safe_items}
+
+    def resolve_board_credentials(
+        self,
+        board_host: str,
+        board_password: str = "",
+        preset_id: str = "",
+    ) -> Tuple[str, str]:
+        """Resolve board user@host and password from an optional global preset ID."""
+        host = (board_host or "").strip()
+        pw = board_password or ""
+        pid = (preset_id or "").strip()
+        if pid and pid not in ("custom", "sshkey"):
+            raw = self._load_board_presets_raw()
+            preset = next((it for it in raw["cred_presets"] if it["id"] == pid), None)
+            if not preset:
+                raise ValueError(f"未找到指定的开发板凭据预设: {pid}")
+            if host and "@" not in host:
+                host = f"{preset['user']}@{host}"
+            if not pw:
+                pw = preset["password"]
+        elif pid == "sshkey":
+            pw = ""
+        return host, pw
+
+    def save_board_presets(self, subnet_prefix: str, cred_presets: List[Dict[str, Any]]) -> Dict[str, Any]:
+        prefix = (subnet_prefix or "").strip()
+        if prefix and not re.match(r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.?$", prefix):
+            raise ValueError("预置网段前缀格式应类似 192.168.x. （前三段 IPv4）")
+        if prefix and not prefix.endswith("."):
+            prefix += "."
+
+        existing_map = {it["id"]: it for it in self._load_board_presets_raw()["cred_presets"]}
+        cleaned: List[Dict[str, Any]] = []
+        for idx, it in enumerate(cred_presets or []):
+            if not isinstance(it, dict):
+                continue
+            pid = re.sub(r"[^A-Za-z0-9_-]", "_", str(it.get("id") or f"preset_{idx + 1}").strip()) or f"preset_{idx + 1}"
+            user = str(it.get("user") or "").strip()
+            if not user or not re.match(r"^[A-Za-z0-9._-]+$", user):
+                raise ValueError(f"第 {idx + 1} 项账户名不合法")
+            pw_in = it.get("password")
+            if pw_in is None or pw_in == "":
+                # Preserve existing password if keep_password flag is set
+                if it.get("keep_password") and pid in existing_map:
+                    pw = existing_map[pid]["password"]
+                else:
+                    pw = ""
+            else:
+                pw = str(pw_in)
+            label = str(it.get("label") or f"{user} / {'***' if pw else '免密'}").strip()
+            cleaned.append({"id": pid, "label": label, "user": user, "password": pw})
+
+        self.board_presets_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.board_presets_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"subnet_prefix": prefix, "cred_presets": cleaned}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.chmod(str(tmp), 0o600)
+        os.replace(str(tmp), str(self.board_presets_file))
+        chown_to_invoker(self.board_presets_file)
+        return self.get_board_presets()
 
     def _list_all_profiles_raw(self) -> List[Dict[str, Any]]:
         results: List[Dict[str, Any]] = []
