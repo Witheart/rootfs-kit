@@ -1026,6 +1026,7 @@ class Inspector:
         base_info = self.inspect_base_conf(prof.get("ROOTFS_REPO", ""))
         ko_preview = self.preview_ko_rules(profile_id, user=user)
         ko_detected = self.detect_active_wifi_ko(prof, base_info=base_info)
+        firmware_info = self.detect_firmware_logo_info(prof)
         sdk_lock = probe_resource_lock("sdk", prof.get("SDK_DIR", ""))
         repo_lock = probe_resource_lock("repo", prof.get("ROOTFS_REPO", ""))
         viewer = user.get("username") if user else None
@@ -1037,6 +1038,7 @@ class Inspector:
             "base_info": base_info,
             "ko_preview": ko_preview,
             "ko_detected": ko_detected,
+            "firmware_info": firmware_info,
             "repo_references": repo_refs,
             "locks": {
                 "sdk": sdk_lock,
@@ -1913,6 +1915,116 @@ class Inspector:
             "mismatch_warning": mismatch_warning,
             "evidence": evidence,
         }
+
+    def detect_firmware_logo_info(self, prof: Dict[str, Any]) -> Dict[str, Any]:
+        """Detect whether the current SDK branch defines a logo partition (requires build.sh firmware / mkfirmware.sh)."""
+        sdk_dir = prof.get("SDK_DIR", "")
+        info: Dict[str, Any] = {
+            "sdk_present": False,
+            "target_product": "",
+            "parameter_file": "",
+            "has_logo_partition": False,
+            "logo_partition_mb": 0,
+            "mkfirmware_supports_logo": False,
+            "logo_source": "",
+            "rockdev_logo_exists": False,
+            "rockdev_logo_bytes": 0,
+            "rockdev_ready": False,
+            "recommend_firmware": True,
+            "reason": "",
+        }
+        if not sdk_dir or not os.path.isdir(sdk_dir):
+            info["recommend_firmware"] = False
+            info["reason"] = "无 SDK 模式，跳过 firmware"
+            return info
+
+        info["sdk_present"] = True
+        prod = ""
+        param_name = ""
+        bc_mk = os.path.join(sdk_dir, "device", "rockchip", ".BoardConfig.mk")
+        if os.path.isfile(bc_mk):
+            try:
+                for raw in Path(bc_mk).read_text(encoding="utf-8", errors="ignore").splitlines():
+                    m_p = re.match(r"^\s*(?:export\s+)?RK_TARGET_PRODUCT\s*=\s*([^\s#]+)", raw)
+                    if m_p:
+                        prod = m_p.group(1).strip().strip('"').strip("'")
+                    m_pm = re.match(r"^\s*(?:export\s+)?RK_PARAMETER\s*=\s*([^\s#]+)", raw)
+                    if m_pm:
+                        param_name = m_pm.group(1).strip().strip('"').strip("'")
+            except OSError:
+                pass
+        info["target_product"] = prod
+
+        param_candidates: List[str] = []
+        if prod and param_name:
+            param_candidates.append(os.path.join(sdk_dir, "device", "rockchip", prod, param_name))
+        if prod:
+            param_candidates.append(os.path.join(sdk_dir, "device", "rockchip", prod, "parameter.txt"))
+        param_candidates.append(os.path.join(sdk_dir, "rockdev", "parameter.txt"))
+
+        param_path = next((p for p in param_candidates if os.path.isfile(p)), "")
+        if param_path:
+            info["parameter_file"] = os.path.relpath(param_path, sdk_dir).replace("\\", "/")
+            try:
+                ptxt = Path(param_path).read_text(encoding="utf-8", errors="ignore")
+                m_logo = re.search(r"(0x[0-9a-fA-F]+)@0x[0-9a-fA-F]+\(logo[:),]", ptxt)
+                if m_logo:
+                    info["has_logo_partition"] = True
+                    try:
+                        sectors = int(m_logo.group(1), 16)
+                        info["logo_partition_mb"] = round(sectors * 512 / (1024 * 1024))
+                    except ValueError:
+                        pass
+                elif re.search(r"\(logo[:),]", ptxt):
+                    info["has_logo_partition"] = True
+            except OSError:
+                pass
+
+        mkfw_path = os.path.join(sdk_dir, "device", "rockchip", "common", "mkfirmware.sh")
+        if os.path.isfile(mkfw_path):
+            try:
+                mktxt = Path(mkfw_path).read_text(encoding="utf-8", errors="ignore")
+                if "gen_logo_image" in mktxt:
+                    info["mkfirmware_supports_logo"] = True
+            except OSError:
+                pass
+
+        # Inspect logo.bmp source priority (board-level device/rockchip/<prod>/logo/ > kernel/)
+        board_logo_dir = os.path.join(sdk_dir, "device", "rockchip", prod, "logo") if prod else ""
+        has_custom_uboot = bool(board_logo_dir and os.path.isfile(os.path.join(board_logo_dir, "logo.bmp")))
+        has_custom_kernel = bool(board_logo_dir and os.path.isfile(os.path.join(board_logo_dir, "logo_kernel.bmp")))
+        has_k_uboot = os.path.isfile(os.path.join(sdk_dir, "kernel", "logo.bmp"))
+        has_k_kernel = os.path.isfile(os.path.join(sdk_dir, "kernel", "logo_kernel.bmp"))
+        if has_custom_uboot or has_custom_kernel:
+            info["logo_source"] = f"板级自定义 (device/rockchip/{prod}/logo/)"
+        elif has_k_uboot or has_k_kernel:
+            info["logo_source"] = "kernel 默认图 (kernel/logo*.bmp)"
+        else:
+            info["logo_source"] = "未检测到 logo.bmp"
+
+        rockdev_logo = os.path.join(sdk_dir, "rockdev", "logo.img")
+        if os.path.isfile(rockdev_logo):
+            info["rockdev_logo_exists"] = True
+            try:
+                info["rockdev_logo_bytes"] = os.path.getsize(rockdev_logo)
+            except OSError:
+                pass
+
+        rockdev_param = os.path.join(sdk_dir, "rockdev", "parameter.txt")
+        info["rockdev_ready"] = os.path.exists(rockdev_param)
+
+        if info["has_logo_partition"]:
+            info["recommend_firmware"] = True
+            sz_txt = f" ({info['logo_partition_mb']}MB)" if info["logo_partition_mb"] else ""
+            info["reason"] = f"检测到 logo 分区{sz_txt}，已自动勾选重编 firmware 以生成 logo.img（图源：{info['logo_source']}）"
+        elif not info["rockdev_ready"]:
+            info["recommend_firmware"] = True
+            info["reason"] = "当前分支无 logo 分区，但 rockdev/parameter.txt 缺失，已自动勾选执行一次 firmware"
+        else:
+            info["recommend_firmware"] = False
+            info["reason"] = f"当前分支无 logo 分区 ({info['parameter_file'] or 'parameter.txt'})，已自动跳过 firmware（可按需手动勾选）"
+
+        return info
 
     def scan_sdk_ko_and_presets(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Return WiFi/common .ko presets with live SDK availability + auto-detection + scanned .ko files + current ko_sync.conf."""

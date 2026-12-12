@@ -994,13 +994,41 @@
       $('btn-wiz-del-profile').classList.toggle('hidden', !p.can_edit);
 
       const visLabel = p.visibility === 'private' ? '私有 (仅自己可见)' : '公开 (团队共享)';
+      const fw = detail.firmware_info || null;
+      const logoStrip = (fw && fw.sdk_present)
+        ? (fw.has_logo_partition
+          ? `<span>LOGO 分区: <span class="badge badge-success">含 logo 分区${fw.logo_partition_mb ? ` (${fw.logo_partition_mb}MB)` : ''}</span></span>`
+          : `<span>LOGO 分区: <span class="badge badge-neutral">无 logo 分区</span></span>`)
+        : '';
       $('wiz-profile-meta').innerHTML = `
         <span>可见性: <code>${visLabel}</code>${p.owner ? ` (归属: <code>${escHtml(p.owner)}</code>)` : ''}</span>
         <span>SDK: <code class="mono">${escHtml(p.SDK_DIR || '无 SDK 独立模式')}</code></span>
         <span>数据仓: <code class="mono">${escHtml(p.ROOTFS_REPO || '未配置')}</code></span>
         <span>输出镜像: <code class="mono">${escHtml(p.SDK_ROOTFS_OUT || '默认')}</code></span>
         <span>执行用户: <code>${escHtml(p.SDK_USER)}</code></span>
+        ${logoStrip}
       `;
+
+      // Auto-select & display firmware build checkbox based on SDK logo partition detection
+      const fwBadge = $('wiz-fw-logo-badge');
+      const fwDesc = $('wiz-fw-desc');
+      if (fw && fw.sdk_present) {
+        $('wiz-build-firmware').checked = Boolean(fw.recommend_firmware);
+        if (fw.has_logo_partition) {
+          fwBadge.textContent = `含 logo 分区${fw.logo_partition_mb ? ` ${fw.logo_partition_mb}MB` : ''} · 自动开启`;
+          fwBadge.className = 'badge badge-success';
+        } else if (!fw.rockdev_ready) {
+          fwBadge.textContent = '无 logo 分区 · 缺 parameter';
+          fwBadge.className = 'badge badge-warn';
+        } else {
+          fwBadge.textContent = '无 logo 分区 · 自动跳过';
+          fwBadge.className = 'badge badge-neutral';
+        }
+        fwDesc.textContent = fw.reason || '执行 Profile 的 SDK_BUILD_FIRMWARE_CMD';
+      } else {
+        fwBadge.className = 'badge hidden';
+        fwDesc.textContent = '无 SDK 模式，跳过 firmware';
+      }
 
       // Repo shared reference warning
       const refHtml = formatRepoRefWarning(detail.repo_references || []);

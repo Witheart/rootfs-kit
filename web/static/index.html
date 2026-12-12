@@ -352,8 +352,11 @@
                   <label class="check-item">
                     <input type="checkbox" id="wiz-build-firmware" checked />
                     <div>
-                      <strong>重编 firmware</strong>
-                      <span>执行 Profile 的 SDK_BUILD_FIRMWARE_CMD（取消勾选则跳过）</span>
+                      <div class="inline-action" style="gap:6px;flex-wrap:wrap">
+                        <strong>重编 firmware</strong>
+                        <span id="wiz-fw-logo-badge" class="badge badge-neutral hidden"></span>
+                      </div>
+                      <span id="wiz-fw-desc">执行 Profile 的 SDK_BUILD_FIRMWARE_CMD（根据是否含 logo 分区自动选择）</span>
                     </div>
                   </label>
                   <label class="check-item">
