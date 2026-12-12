@@ -25,8 +25,8 @@ _rk_trim() {
 
 rk_detect_git_branch() {
     local dir="$1"
-    if [[ -n "$dir" ]] && git -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo ""
+    if [[ -n "$dir" ]] && git -c safe.directory='*' -C "$dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        git -c safe.directory='*' -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || echo ""
     else
         echo ""
     fi

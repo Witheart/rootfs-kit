@@ -286,10 +286,17 @@ class Job:
         with self._lock:
             if self.status not in ("running", "waiting_input"):
                 raise RuntimeError("任务已结束，无需中止")
+            was_waiting = (self.status == "waiting_input")
+            fd = self._master_fd
             self.cancel_requested = True
             self.pending_prompt = None
             pgid = self._pgid
             proc = self._proc
+        if was_waiting and fd is not None:
+            try:
+                os.write(fd, b"\x03\n")
+            except Exception:
+                pass
         if pgid is not None:
             try:
                 os.killpg(pgid, signal.SIGTERM)

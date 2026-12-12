@@ -26,7 +26,8 @@
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function formatBytes(bytes) {
@@ -806,12 +807,43 @@
   });
 
   // ---- Wizard ----
+  function resetWizardSafetyCheckboxes() {
+    $('wiz-force-no-ko').checked = false;
+    $('wiz-no-extract').checked = false;
+    $('wiz-no-commit').checked = false;
+    $('wiz-board-pass').value = '';
+    $('wiz-git-push-pass').value = '';
+    $('wiz-board-test-result').textContent = '';
+    $('wiz-error').classList.add('hidden');
+  }
+
   async function initWizard() {
     const d = await api('/api/profiles');
     state.profiles = d.profiles || [];
     const sel = $('wiz-profile');
     const prev = sel.value;
     const prefProf = (state.user && state.user.preferences && state.user.preferences.default_profile) || '';
+    if (!state.profiles.length) {
+      state.currentProfileDetail = null;
+      sel.innerHTML = '<option value="">(暂无可用 Profile，请先点击右上角“+ 新建 Profile”)</option>';
+      $('btn-wiz-edit-profile').classList.add('hidden');
+      $('btn-wiz-del-profile').classList.add('hidden');
+      $('wiz-profile-meta').innerHTML = '<span class="muted">当前尚未配置任何 SDK Profile，请点击右上角 <strong>+ 新建 Profile</strong> 开始使用。</span>';
+      $('wiz-repo-ref-warn').classList.add('hidden');
+      $('wiz-repo-lock-warn').classList.add('hidden');
+      $('wiz-base-info-bar').classList.add('hidden');
+      $('wiz-ko-preview').innerHTML = '';
+      $('wiz-ko-none-confirm-wrap').classList.add('hidden');
+      $('wiz-kernel-cur').textContent = '未选择 Profile';
+      $('wiz-repo-cur').textContent = '未选择 Profile';
+      $('btn-checkout-kernel').disabled = true;
+      $('btn-fetch-kernel').disabled = true;
+      $('btn-new-branch-kernel').disabled = true;
+      $('btn-checkout-repo').disabled = true;
+      $('btn-fetch-repo').disabled = true;
+      $('btn-new-branch-repo').disabled = true;
+      return;
+    }
     sel.innerHTML = state.profiles.map((p) => {
       const tag = p.visibility === 'private' ? '[私有] ' : '';
       const ownerTag = p.owner ? ` [${p.owner}]` : '';
@@ -884,6 +916,7 @@
   }
 
   async function loadWizardProfileDetail(profileId) {
+    resetWizardSafetyCheckboxes();
     try {
       const detail = await api(`/api/profiles/${encodeURIComponent(profileId)}/detail`);
       state.currentProfileDetail = detail;
@@ -1957,6 +1990,7 @@
       fsState.selectedPath = '';
       $('fs-path-input').value = fsState.currentPath;
       $('fs-up-btn').disabled = !fsState.parentPath;
+      $('fs-mkdir-btn').classList.toggle('hidden', !data.can_mkdir);
       $('fs-filter').value = '';
 
       // Quick roots
@@ -2010,6 +2044,9 @@
 
     const inputEl = $(targetInputId);
     let initPath = inputEl ? inputEl.value.trim() : '';
+    if (!initPath && targetInputId === 'bc-image' && state.currentProfileDetail && state.currentProfileDetail.profile) {
+      initPath = state.currentProfileDetail.profile.ROOTFS_REPO || '';
+    }
     if (!initPath && fallbackFromId && $(fallbackFromId)) {
       initPath = $(fallbackFromId).value.trim();
     }
@@ -2044,6 +2081,23 @@
   $('fs-cancel-btn').addEventListener('click', () => $('fs-browser-modal').classList.add('hidden'));
   $('fs-up-btn').addEventListener('click', () => { if (fsState.parentPath) loadFsDir(fsState.parentPath); });
   $('fs-go-btn').addEventListener('click', () => loadFsDir($('fs-path-input').value.trim()));
+  $('fs-mkdir-btn').addEventListener('click', async () => {
+    const name = prompt(`在 ${fsState.currentPath} 下新建子目录，请输入目录名称：`);
+    if (!name || !name.trim()) return;
+    try {
+      const res = await api('/api/fs/mkdir', {
+        method: 'POST',
+        body: { parent: fsState.currentPath, name: name.trim() },
+      });
+      showToast(`已创建目录: ${res.path}`);
+      await loadFsDir(fsState.currentPath);
+      fsState.selectedPath = res.path;
+      renderFsEntries();
+      updateFsSelectedPreview();
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  });
   $('fs-path-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); loadFsDir($('fs-path-input').value.trim()); }
   });

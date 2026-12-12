@@ -144,6 +144,10 @@ rk_ssh_open() {
     if [[ -n "$ext_pass_file" ]]; then
         [[ -r "$ext_pass_file" ]] || { echo "错误: 密码文件不可读: $ext_pass_file" >&2; return 1; }
         pass_file="$ext_pass_file"
+    elif [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then
+        echo "错误: 无法免密连接开发板 ${RK_SSH_TARGET}，且 Web 端未提供 SSH 密码（已禁用阻塞式终端密码输入）。" >&2
+        echo "  请在网页向导中填写“SSH 密码”，或先将构建机公钥配置到开发板 ~/.ssh/authorized_keys 后重试。" >&2
+        return 1
     elif [[ "$allow_prompt" == "1" && -t 0 ]]; then
         local pw=""
         read -r -s -p "免密登录未生效，请输入开发板 ${RK_SSH_TARGET} 的 SSH 密码: " pw

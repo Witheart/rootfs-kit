@@ -539,7 +539,7 @@ resolve_ko_entries() {
 preflight_git_repo() {
     local mode="${1:-warn}"
     [[ -n "$REPO_DIR" ]] || return 0
-    if ! git -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    if ! git -c safe.directory='*' -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         if [[ $AUTO_COMMIT -eq 1 && "$mode" == "strict" ]]; then
             ui_err "数据仓不是有效 Git 仓库，无法执行 --auto-commit: $REPO_DIR"
             exit 1
@@ -639,7 +639,7 @@ check_archive_hints() {
 
 ensure_overlay_lfs_rules() {
     [[ -n "$REPO_DIR" ]] || return 0
-    git -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+    git -c safe.directory='*' -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
     [[ -d "${REPO_DIR}/overlay" ]] || return 0
 
     local attr_file="${REPO_DIR}/.gitattributes"
@@ -653,7 +653,7 @@ ensure_overlay_lfs_rules() {
     local -a new_rules=()
     while IFS= read -r rel; do
         [[ -n "$rel" ]] || continue
-        f_attr="$(git -C "$REPO_DIR" check-attr filter -- "$rel" 2>/dev/null | awk -F': ' '{print $NF}')"
+        f_attr="$(git -c safe.directory='*' -C "$REPO_DIR" check-attr filter -- "$rel" 2>/dev/null | awk -F': ' '{print $NF}')"
         if [[ "$f_attr" != "lfs" ]]; then
             new_rules+=("$rel")
         fi
@@ -700,18 +700,18 @@ validate_expected_branches() {
     local mode="${1:-strict}"
     local failed=0
     if [[ -n "$SDK_EXPECTED_KERNEL_BRANCH" && -n "$SDK_KERNEL_GIT_DIR" ]] && \
-       git -C "$SDK_KERNEL_GIT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+       git -c safe.directory='*' -C "$SDK_KERNEL_GIT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         local cur_kb
-        cur_kb="$(git -C "$SDK_KERNEL_GIT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+        cur_kb="$(git -c safe.directory='*' -C "$SDK_KERNEL_GIT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
         if [[ "$cur_kb" != "$SDK_EXPECTED_KERNEL_BRANCH" ]]; then
             echo "错误: Kernel 当前分支 (${cur_kb}) 与 Profile 期望分支 (${SDK_EXPECTED_KERNEL_BRANCH}) 不一致！" >&2
             failed=1
         fi
     fi
     if [[ -n "$ROOTFS_EXPECTED_BRANCH" && -n "$REPO_DIR" ]] && \
-       git -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+       git -c safe.directory='*' -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
         local cur_rb
-        cur_rb="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+        cur_rb="$(git -c safe.directory='*' -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
         if [[ "$cur_rb" != "$ROOTFS_EXPECTED_BRANCH" ]]; then
             echo "错误: 数据仓当前分支 (${cur_rb}) 与 Profile 期望分支 (${ROOTFS_EXPECTED_BRANCH}) 不一致！" >&2
             failed=1
@@ -725,13 +725,13 @@ validate_expected_branches() {
 
 inspect_environment() {
     local tool_sha data_branch update_path lock_info
-    tool_sha="$(git -C "$TOOL_DIR" rev-parse --short HEAD 2>/dev/null || echo 'no-git')"
+    tool_sha="$(git -c safe.directory='*' -C "$TOOL_DIR" rev-parse --short HEAD 2>/dev/null || echo 'no-git')"
     echo "=== [Dry-Run / 环境检查] ==="
     echo "工具仓目录:   $TOOL_DIR (commit: $tool_sha)"
     echo "Profile:      ${PROFILE_NAME}$([[ -n "$PROFILE_DESC" ]] && echo " — ${PROFILE_DESC}") ($([[ -n "$PROFILE_PATH" ]] && echo "$PROFILE_PATH" || echo "无 SDK 独立模式"))"
 
     if [[ -n "$REPO_DIR" ]]; then
-        data_branch="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'no-git')"
+        data_branch="$(git -c safe.directory='*' -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'no-git')"
         echo "数据仓目录:   $REPO_DIR (分支: $data_branch)"
         if lock_info="$(rk_probe_lock repo "$REPO_DIR")"; then
             echo "  [并发锁]    🔒 数据仓当前正被占用: $lock_info"
@@ -750,10 +750,10 @@ inspect_environment() {
         else
             echo "  [并发锁]    空闲"
         fi
-        if [[ -n "$SDK_KERNEL_GIT_DIR" ]] && git -C "$SDK_KERNEL_GIT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        if [[ -n "$SDK_KERNEL_GIT_DIR" ]] && git -c safe.directory='*' -C "$SDK_KERNEL_GIT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
             local k_branch k_sha
-            k_branch="$(git -C "$SDK_KERNEL_GIT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
-            k_sha="$(git -C "$SDK_KERNEL_GIT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+            k_branch="$(git -c safe.directory='*' -C "$SDK_KERNEL_GIT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+            k_sha="$(git -c safe.directory='*' -C "$SDK_KERNEL_GIT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
             echo "Kernel Git:   ${k_branch} @ ${k_sha}"
         fi
         update_path="${SDK_UPDATE_IMG_PATH:-${SDK_DIR}/rockdev/update.img}"
@@ -766,7 +766,15 @@ inspect_environment() {
 
     validate_expected_branches "warn" || true
     preflight_git_repo "warn" || true
-    check_archive_hints "$(printf '%s' "$PROFILE_NAME" | tr -c 'A-Za-z0-9._-' '_')"
+    if [[ $FROM_GIT -eq 1 && -n "$GIT_REF" && -n "$REPO_DIR" ]]; then
+        local ref_info
+        if ref_info="$(run_as_sdk_user "git -C '$REPO_DIR' show -s --format='%h %s' '${GIT_REF}^{commit}' 2>/dev/null")"; then
+            ui_ok "目标历史提交 (--git-ref): ${GIT_REF} -> ${ref_info}"
+        else
+            ui_err "目标历史提交 (--git-ref) 无效: ${GIT_REF}（在数据仓中不存在）"
+        fi
+    fi
+    check_archive_hints "$(printf '%s' "${PROFILE_ARCHIVE_KEY:-$PROFILE_NAME}" | tr -c 'A-Za-z0-9._-' '_')"
 
     echo "输出目标:     $TARGET_ROOTFS_OUT"
     if [[ -f "$TARGET_ROOTFS_OUT" ]]; then
@@ -1282,7 +1290,8 @@ append_buildinfo() {
 sync_ko_modules() {
     local root="$1"
     local kver="${2:-unknown}"
-    rk_select_ko_rules "$REPO_DIR" "$SDK_KERNEL_GIT_DIR"
+    local ko_repo_dir="${EFFECTIVE_REPO:-$REPO_DIR}"
+    rk_select_ko_rules "$ko_repo_dir" "$SDK_KERNEL_GIT_DIR"
     local -a resolved_ko=()
     while IFS= read -r line; do
         [[ -n "$line" ]] && resolved_ko+=("$line")
@@ -1391,13 +1400,18 @@ archive_release_artifacts() {
     } > "${arch_dir}/buildinfo_entry.txt"
 
     local k_branch="none" k_sha="none" r_branch="none" r_sha="none"
-    if [[ -n "$SDK_KERNEL_GIT_DIR" ]] && git -C "$SDK_KERNEL_GIT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        k_branch="$(git -C "$SDK_KERNEL_GIT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
-        k_sha="$(git -C "$SDK_KERNEL_GIT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    if [[ -n "$SDK_KERNEL_GIT_DIR" ]] && git -c safe.directory='*' -C "$SDK_KERNEL_GIT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        k_branch="$(git -c safe.directory='*' -C "$SDK_KERNEL_GIT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+        k_sha="$(git -c safe.directory='*' -C "$SDK_KERNEL_GIT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
     fi
-    if [[ -n "$REPO_DIR" ]] && git -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        r_branch="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
-        r_sha="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    local meta_repo="${EFFECTIVE_REPO:-$REPO_DIR}"
+    if [[ -n "$meta_repo" ]] && git -c safe.directory='*' -C "$meta_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        if [[ -n "${GIT_REF:-}" ]]; then
+            r_branch="ref:${GIT_REF}"
+        else
+            r_branch="$(git -c safe.directory='*' -C "$meta_repo" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+        fi
+        r_sha="$(git -c safe.directory='*' -C "$meta_repo" rev-parse --short HEAD 2>/dev/null || echo unknown)"
     fi
 
     {
@@ -1701,13 +1715,13 @@ if [[ $AUTO_COMMIT -eq 1 ]]; then
     fi
     run_as_sdk_user "cd '$REPO_DIR' && git add -A .gitattributes overlay meta && if git diff --cached --quiet; then echo '数据仓 Git 无新变更，跳过 commit'; else ${GIT_COMMIT_PREFIX} commit -m ${ESC_COMMIT_MSG}; fi"
     if [[ $AUTO_PUSH -eq 1 ]]; then
-        local push_env="GIT_TERMINAL_PROMPT=0"
+        PUSH_ENV="GIT_TERMINAL_PROMPT=0"
         if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then
-            local esc_push_askpass=""
-            printf -v esc_push_askpass '%q' "${ROOTFS_KIT_GIT_ASKPASS}"
-            push_env="GIT_ASKPASS=${esc_push_askpass} GIT_TERMINAL_PROMPT=0"
+            ESC_PUSH_ASKPASS=""
+            printf -v ESC_PUSH_ASKPASS '%q' "${ROOTFS_KIT_GIT_ASKPASS}"
+            PUSH_ENV="GIT_ASKPASS=${ESC_PUSH_ASKPASS} GIT_TERMINAL_PROMPT=0"
         fi
-        run_as_sdk_user "cd '$REPO_DIR' && if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then ${push_env} git push; else ${push_env} git push -u origin HEAD; fi"
+        run_as_sdk_user "cd '$REPO_DIR' && if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then ${PUSH_ENV} git push; else ${PUSH_ENV} git push -u origin HEAD; fi"
     fi
     rk_timer_end
 fi

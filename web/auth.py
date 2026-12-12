@@ -457,3 +457,42 @@ class AuthManager:
         expired = [tok for tok, s in self._sessions.items() if now - s["last_seen"] > SESSION_TTL_SECONDS]
         for tok in expired:
             del self._sessions[tok]
+
+
+class LoginRateLimiter:
+    """In-memory per-IP sliding-window brute-force limiter for LAN login endpoint."""
+
+    def __init__(self, max_failures: int = 10, window_seconds: int = 300, lock_seconds: int = 60) -> None:
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self.lock_seconds = lock_seconds
+        self._lock = threading.Lock()
+        self._failures: Dict[str, List[float]] = {}
+        self._locked_until: Dict[str, float] = {}
+
+    def check_blocked(self, ip: str) -> int:
+        now = time.time()
+        with self._lock:
+            until = self._locked_until.get(ip, 0.0)
+            if until > now:
+                return max(1, int(until - now))
+            if ip in self._locked_until:
+                del self._locked_until[ip]
+            return 0
+
+    def record_failure(self, ip: str) -> int:
+        now = time.time()
+        with self._lock:
+            arr = [ts for ts in self._failures.get(ip, []) if now - ts <= self.window_seconds]
+            arr.append(now)
+            self._failures[ip] = arr
+            if len(arr) >= self.max_failures:
+                self._locked_until[ip] = now + self.lock_seconds
+                self._failures[ip] = []
+                return self.lock_seconds
+            return 0
+
+    def record_success(self, ip: str) -> None:
+        with self._lock:
+            self._failures.pop(ip, None)
+            self._locked_until.pop(ip, None)

@@ -19,11 +19,11 @@ from typing import Any, Dict, Optional, Tuple
 # Allow running both as `python3 -m web.server` and `python3 web/server.py`
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from web.auth import AuditLogger, AuthManager
+    from web.auth import AuditLogger, AuthManager, LoginRateLimiter
     from web.inspector import Inspector, list_active_locks
     from web.runner import JobManager
 else:
-    from .auth import AuditLogger, AuthManager
+    from .auth import AuditLogger, AuthManager, LoginRateLimiter
     from .inspector import Inspector, list_active_locks
     from .runner import JobManager
 
@@ -37,6 +37,7 @@ class AppContext:
         self.tool_dir = tool_dir
         self.static_dir = tool_dir / "web" / "static"
         self.auth = AuthManager(users_file, sessions_file=data_dir / "sessions.local.json")
+        self.rate_limiter = LoginRateLimiter(max_failures=10, window_seconds=300, lock_seconds=60)
         self.audit = AuditLogger(data_dir / "audit.jsonl")
         self.inspector = Inspector(tool_dir)
         self.jobs = JobManager(tool_dir, data_dir, self.inspector)
@@ -217,7 +218,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
                     remaining -= len(chunk)
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
     def _handle_sse_stream(self, job_id: str, user: Dict[str, Any]) -> None:
@@ -331,6 +332,15 @@ class RequestHandler(BaseHTTPRequestHandler):
                 })
                 return
 
+            if path == "/api/fs/mkdir":
+                body = self._read_json()
+                parent_p = str(body.get("parent") or "")
+                dname = str(body.get("name") or "")
+                res = self.ctx.inspector.create_fs_directory(parent_p, dname)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "fs.mkdir", {"path": res["path"]})
+                self._send_json(201, res)
+                return
+
             if path == "/api/profiles":
                 self._send_json(200, {"profiles": self.ctx.inspector.list_profiles(user=user)})
                 return
@@ -379,7 +389,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/jobs":
-                limit = int(qs.get("limit", ["50"])[0] or "50")
+                limit = max(1, min(int(qs.get("limit", ["50"])[0] or "50"), 500))
                 self._send_json(200, {"jobs": self.ctx.jobs.list_jobs(limit=limit, user=user)})
                 return
 
@@ -455,7 +465,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/audit":
-                limit = int(qs.get("limit", ["100"])[0] or "100")
+                limit = max(1, min(int(qs.get("limit", ["100"])[0] or "100"), 500))
                 ufilter = None if user.get("role") == "admin" else user["username"]
                 raw_entries = self.ctx.audit.list_recent(limit=limit, username_filter=ufilter)
                 # Redact other users' private profile IDs/names from audit details
@@ -504,16 +514,24 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         try:
             if path == "/api/auth/login":
+                ip = self._client_ip()
+                wait_sec = self.ctx.rate_limiter.check_blocked(ip)
+                if wait_sec > 0:
+                    self._send_json(429, {"error": f"登录失败次数过多，请 {wait_sec} 秒后再试"})
+                    return
                 body = self._read_json()
                 uname = str(body.get("username") or "").strip()
                 pw = str(body.get("password") or "")
                 res = self.ctx.auth.authenticate(uname, pw)
                 if not res:
-                    self.ctx.audit.log(uname or "anonymous", "none", self._client_ip(), "auth.login", {"reason": "bad_credentials"}, ok=False)
-                    self._send_json(401, {"error": "用户名或密码错误"})
+                    locked = self.ctx.rate_limiter.record_failure(ip)
+                    self.ctx.audit.log(uname or "anonymous", "none", ip, "auth.login", {"reason": "bad_credentials", "locked_sec": locked}, ok=False)
+                    msg = f"用户名或密码错误（已触发防爆破保护，请 {locked} 秒后重试）" if locked else "用户名或密码错误"
+                    self._send_json(429 if locked else 401, {"error": msg})
                     return
+                self.ctx.rate_limiter.record_success(ip)
                 token, user = res
-                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "auth.login", {})
+                self.ctx.audit.log(user["username"], user["role"], ip, "auth.login", {})
                 cookie_val = f"{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"
                 self._send_json(200, {"user": user, "is_root": self.ctx.is_root, "hostname": self.ctx.hostname}, {"Set-Cookie": cookie_val})
                 return
@@ -545,6 +563,15 @@ class RequestHandler(BaseHTTPRequestHandler):
 
             user = self._require_auth()
             if not user:
+                return
+
+            if path == "/api/fs/mkdir":
+                body = self._read_json()
+                parent_p = str(body.get("parent") or "")
+                dname = str(body.get("name") or "")
+                res = self.ctx.inspector.create_fs_directory(parent_p, dname)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "fs.mkdir", {"path": res["path"]})
+                self._send_json(201, res)
                 return
 
             if path == "/api/profiles":
@@ -597,10 +624,17 @@ class RequestHandler(BaseHTTPRequestHandler):
 
             m = re.match(r"^/api/profiles/([^/]+)/test-board$", path)
             if m:
+                pid = urllib.parse.unquote(m.group(1))
                 body = self._read_json()
                 board_host = str(body.get("board_host") or "")
                 password = str(body.get("board_password") or "")
-                res = self.ctx.inspector.test_board_ssh(board_host, password)
+                sdk_user = ""
+                if pid and pid != "default":
+                    try:
+                        sdk_user = self.ctx.inspector.get_profile(pid, user=user).get("SDK_USER", "")
+                    except Exception:
+                        pass
+                res = self.ctx.inspector.test_board_ssh(board_host, password, sdk_user=sdk_user)
                 self._send_json(200, res)
                 return
 

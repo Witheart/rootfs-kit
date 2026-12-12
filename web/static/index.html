@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rootfs-kit 局域网构建与发布控制台</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232563eb'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='800' font-size='28'%3ERK%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -817,7 +818,8 @@
           <button type="button" id="fs-up-btn" class="btn btn-secondary btn-sm">↑ 上级</button>
           <input type="text" id="fs-path-input" class="mono flex-1" placeholder="/mnt/..." />
           <button type="button" id="fs-go-btn" class="btn btn-secondary btn-sm">前往</button>
-          <input type="text" id="fs-filter" style="max-width:170px" placeholder="过滤当前目录..." />
+          <button type="button" id="fs-mkdir-btn" class="btn btn-secondary btn-sm hidden">+ 新建目录</button>
+          <input type="text" id="fs-filter" style="max-width:160px" placeholder="过滤当前目录..." />
           <label class="inline-check small">
             <input type="checkbox" id="fs-show-hidden" />
             <span>隐藏文件</span>

@@ -1384,7 +1384,7 @@ done
                 })
         return res
 
-    def test_board_ssh(self, board_host: str, password: str = "") -> Dict[str, Any]:
+    def test_board_ssh(self, board_host: str, password: str = "", sdk_user: str = "") -> Dict[str, Any]:
         board_host = (board_host or "").strip()
         if not board_host or any(c in board_host for c in (" ", "\n", "\r", ";", "&", "|", "$", "`")):
             raise ValueError("开发板地址格式非法，示例: root@192.168.x.x")
@@ -1405,7 +1405,7 @@ done
             "-o", "LogLevel=ERROR",
         ]
         # Inherit build user's ~/.ssh keys & known_hosts when running as root under systemd
-        key_user = _default_sdk_user()
+        key_user = (sdk_user or "").strip() or _default_sdk_user()
         key_home = ""
         if os.geteuid() == 0 and key_user and key_user != "root":
             try:
@@ -2008,4 +2008,30 @@ done
             "truncated": truncated,
             "fallback_note": fallback_note,
             "error": error_msg,
+            "can_mkdir": self._is_mkdir_allowed(cur_dir),
         }
+
+    def _is_mkdir_allowed(self, parent_dir: str) -> bool:
+        norm = os.path.realpath(parent_dir)
+        allowed_bases = ["/mnt", "/home", "/tmp", os.path.realpath(str(self.tool_dir))]
+        for base in allowed_bases:
+            if norm == base or norm.startswith(base + os.sep):
+                return True
+        return False
+
+    def create_fs_directory(self, parent_path: str, name: str) -> Dict[str, Any]:
+        parent_path = (parent_path or "").strip()
+        name = (name or "").strip()
+        if not parent_path or not os.path.isdir(parent_path):
+            raise FileNotFoundError(f"父目录不存在: {parent_path}")
+        if not self._is_mkdir_allowed(parent_path):
+            raise PermissionError("仅允许在 /mnt、/home、/tmp 或工具目录下新建子目录（禁止修改系统目录）")
+        if not name or "/" in name or "\\" in name or name in (".", "..") or any(c in name for c in ("\n", "\r", "\x00")):
+            raise ValueError("目录名包含非法字符")
+        target = Path(os.path.realpath(parent_path)) / name
+        if target.exists():
+            raise ValueError(f"目标已存在: {target}")
+        target.mkdir(parents=False, exist_ok=False)
+        chown_to_user(target, _default_sdk_user())
+        chown_to_invoker(target)
+        return {"ok": True, "path": str(target), "name": name}
