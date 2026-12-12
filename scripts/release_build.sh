@@ -886,7 +886,7 @@ if [[ -z "${COMMIT_MSG//[$' \t\r\n']/}" ]]; then
     exit 1
 fi
 
-PROFILE_SAFE="$(printf '%s' "$PROFILE_NAME" | tr -c 'A-Za-z0-9._-' '_')"
+PROFILE_SAFE="$(printf '%s' "${PROFILE_ARCHIVE_KEY:-$PROFILE_NAME}" | tr -c 'A-Za-z0-9._-' '_')"
 RUN_STAMP="$(date '+%Y%m%d_%H%M%S')"
 mkdir -p "$WORK_BASE" 2>/dev/null || true
 WORK_RUN="$(mktemp -d "${WORK_BASE%/}/run.${PROFILE_SAFE}.$$.XXXXXX" 2>/dev/null || mktemp -d "/tmp/rk_run.$$.XXXXXX")"

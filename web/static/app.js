@@ -575,7 +575,7 @@
     $('np-badge').className = 'badge badge-info';
     $('np-title').textContent = '新建 SDK Profile 配置';
     $('np-file-hint').classList.add('hidden');
-    $('np-name-label').innerHTML = 'Profile 名称 *（生成 profiles/&lt;名称&gt;.local.conf）';
+    $('np-name-label').innerHTML = 'Profile 名称 *（不同账号可使用相同名称，互不冲突）';
     $('np-submit-btn').textContent = '创建并进入向导';
     $('np-delete-btn').classList.add('hidden');
 
@@ -1623,6 +1623,194 @@
     }
   }
   $('btn-refresh-audit').addEventListener('click', loadAudit);
+
+  // ---- Server Filesystem Browser Modal ----
+  const fsState = {
+    targetInputId: null,
+    mode: 'any', // dir | file | any
+    currentPath: '',
+    parentPath: '',
+    selectedPath: '',
+    entries: [],
+  };
+
+  function hintBadgesHtml(hints) {
+    return (hints || []).map((h) => {
+      if (h === 'SDK') return '<span class="badge badge-info">SDK</span>';
+      if (h === 'ROOTFS 仓') return '<span class="badge badge-success">ROOTFS 仓</span>';
+      return `<span class="badge badge-neutral">${escHtml(h)}</span>`;
+    }).join(' ');
+  }
+
+  function updateFsSelectedPreview() {
+    const val = fsState.selectedPath || (fsState.mode !== 'file' ? fsState.currentPath : '');
+    $('fs-selected-preview').textContent = val || '(请点击选择一个路径)';
+    $('fs-confirm-btn').disabled = !val;
+  }
+
+  function renderFsEntries() {
+    const filter = ($('fs-filter').value || '').trim().toLowerCase();
+    const listEl = $('fs-list');
+    const items = (fsState.entries || []).filter((e) => !filter || e.name.toLowerCase().includes(filter));
+    if (!items.length) {
+      listEl.innerHTML = '<div class="card-body muted small">当前目录下没有匹配的条目。</div>';
+      return;
+    }
+    listEl.innerHTML = items.map((e) => {
+      const isSel = fsState.selectedPath === e.path;
+      const icon = e.is_dir ? '📁' : '📄';
+      const meta = e.is_dir ? (e.mtime || '') : `${formatBytes(e.size_bytes)} · ${e.mtime || ''}`;
+      return `
+        <div class="fs-row ${isSel ? 'selected' : ''}" data-path="${escHtml(e.path)}" data-dir="${e.is_dir ? '1' : '0'}">
+          <div class="fs-row-left">
+            <span>${icon}</span>
+            <span class="fs-name" title="${escHtml(e.path)}">${escHtml(e.name)}</span>
+            ${hintBadgesHtml(e.hints)}
+          </div>
+          <div class="inline-action" style="gap:6px;flex-shrink:0">
+            <span class="small muted mono">${escHtml(meta)}</span>
+            ${e.is_dir ? `<button type="button" class="btn btn-ghost btn-xs fs-enter-btn" data-enter="${escHtml(e.path)}">打开</button>` : ''}
+          </div>
+        </div>`;
+    }).join('');
+
+    listEl.querySelectorAll('.fs-row').forEach((row) => {
+      row.addEventListener('click', () => {
+        const p = row.dataset.path;
+        const isDir = row.dataset.dir === '1';
+        if (fsState.mode === 'file' && isDir) {
+          loadFsDir(p);
+          return;
+        }
+        fsState.selectedPath = p;
+        renderFsEntries();
+        updateFsSelectedPreview();
+      });
+      row.addEventListener('dblclick', () => {
+        const p = row.dataset.path;
+        const isDir = row.dataset.dir === '1';
+        if (isDir) {
+          loadFsDir(p);
+        } else {
+          fsState.selectedPath = p;
+          confirmFsSelection();
+        }
+      });
+    });
+
+    listEl.querySelectorAll('.fs-enter-btn').forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        loadFsDir(btn.dataset.enter);
+      });
+    });
+  }
+
+  async function loadFsDir(pathStr) {
+    const showHidden = $('fs-show-hidden').checked ? '1' : '0';
+    const qs = `path=${encodeURIComponent(pathStr || '')}&mode=${encodeURIComponent(fsState.mode)}&hidden=${showHidden}`;
+    try {
+      const data = await api(`/api/fs/browse?${qs}`);
+      fsState.currentPath = data.current_path || '/';
+      fsState.parentPath = data.parent || '';
+      fsState.entries = data.entries || [];
+      fsState.selectedPath = '';
+      $('fs-path-input').value = fsState.currentPath;
+      $('fs-up-btn').disabled = !fsState.parentPath;
+      $('fs-filter').value = '';
+
+      // Quick roots
+      const rootsEl = $('fs-quick-roots');
+      rootsEl.innerHTML = '<div class="small muted" style="padding:2px 6px 6px">快捷位置</div>' +
+        (data.quick_roots || []).map((r) => `
+          <button type="button" class="fs-root-btn ${fsState.currentPath === r.path ? 'active' : ''}" data-root="${escHtml(r.path)}" title="${escHtml(r.path)}">${escHtml(r.label)}</button>
+        `).join('');
+      rootsEl.querySelectorAll('.fs-root-btn').forEach((b) => {
+        b.addEventListener('click', () => loadFsDir(b.dataset.root));
+      });
+
+      // Breadcrumbs
+      const bcEl = $('fs-breadcrumbs');
+      bcEl.innerHTML = (data.breadcrumbs || []).map((c, idx) => `
+        ${idx > 0 ? '<span class="muted">/</span>' : ''}
+        <button type="button" class="fs-crumb" data-crumb="${escHtml(c.path)}">${escHtml(c.name)}</button>
+      `).join('') + (data.current_hints && data.current_hints.length ? ` <span style="margin-left:6px">${hintBadgesHtml(data.current_hints)}</span>` : '');
+      bcEl.querySelectorAll('.fs-crumb').forEach((b) => {
+        b.addEventListener('click', () => loadFsDir(b.dataset.crumb));
+      });
+
+      // Notes / errors
+      const noteEl = $('fs-note');
+      const notes = [];
+      if (data.error) notes.push(`⚠ ${data.error}`);
+      if (data.fallback_note) notes.push(data.fallback_note);
+      if (data.truncated) notes.push('当前目录条目过多，仅显示前 500 项，可使用上方关键字过滤或手动输入完整路径。');
+      if (notes.length) {
+        noteEl.textContent = notes.join(' · ');
+        noteEl.classList.remove('hidden');
+      } else {
+        noteEl.classList.add('hidden');
+      }
+
+      renderFsEntries();
+      updateFsSelectedPreview();
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  function openFsBrowser(targetInputId, mode = 'any', title = '浏览构建机文件系统', fallbackFromId = '') {
+    fsState.targetInputId = targetInputId;
+    fsState.mode = mode || 'any';
+    fsState.selectedPath = '';
+    $('fs-title').textContent = title;
+    const badgeMap = { dir: '仅选择目录', file: '选择文件', any: '选择文件或目录' };
+    $('fs-mode-badge').textContent = badgeMap[fsState.mode] || '选择路径';
+    $('fs-pick-cur-btn').classList.toggle('hidden', fsState.mode === 'file');
+
+    const inputEl = $(targetInputId);
+    let initPath = inputEl ? inputEl.value.trim() : '';
+    if (!initPath && fallbackFromId && $(fallbackFromId)) {
+      initPath = $(fallbackFromId).value.trim();
+    }
+    $('fs-browser-modal').classList.remove('hidden');
+    loadFsDir(initPath);
+  }
+
+  function confirmFsSelection(forceCurrent = false) {
+    const chosen = forceCurrent ? fsState.currentPath : (fsState.selectedPath || (fsState.mode !== 'file' ? fsState.currentPath : ''));
+    if (!chosen || !fsState.targetInputId) return;
+    const inputEl = $(fsState.targetInputId);
+    if (inputEl) {
+      inputEl.value = chosen;
+      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+      inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    $('fs-browser-modal').classList.add('hidden');
+  }
+
+  document.querySelectorAll('.btn-fs-pick').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openFsBrowser(
+        btn.dataset.target,
+        btn.dataset.mode || 'any',
+        btn.dataset.title || '浏览构建机文件系统',
+        btn.dataset.fallbackFrom || ''
+      );
+    });
+  });
+
+  $('fs-close').addEventListener('click', () => $('fs-browser-modal').classList.add('hidden'));
+  $('fs-cancel-btn').addEventListener('click', () => $('fs-browser-modal').classList.add('hidden'));
+  $('fs-up-btn').addEventListener('click', () => { if (fsState.parentPath) loadFsDir(fsState.parentPath); });
+  $('fs-go-btn').addEventListener('click', () => loadFsDir($('fs-path-input').value.trim()));
+  $('fs-path-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); loadFsDir($('fs-path-input').value.trim()); }
+  });
+  $('fs-filter').addEventListener('input', renderFsEntries);
+  $('fs-show-hidden').addEventListener('change', () => loadFsDir(fsState.currentPath));
+  $('fs-pick-cur-btn').addEventListener('click', () => confirmFsSelection(true));
+  $('fs-confirm-btn').addEventListener('click', () => confirmFsSelection(false));
 
   boot();
 })();

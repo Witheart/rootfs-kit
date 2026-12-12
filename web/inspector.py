@@ -79,7 +79,7 @@ def parse_profile_file(profile_path: Path) -> Dict[str, Any]:
 import json, os, sys
 keys = [
     "PROFILE_NAME", "PROFILE_DESC", "CHIP_FAMILY",
-    "PROFILE_VISIBILITY", "PROFILE_OWNER",
+    "PROFILE_VISIBILITY", "PROFILE_OWNER", "PROFILE_ARCHIVE_KEY",
     "SDK_DIR", "SDK_USER", "ROOTFS_REPO",
     "SDK_ROOTFS_OUT", "SDK_KERNEL_GIT_DIR", "SDK_UPDATE_IMG_PATH",
     "SDK_EXPECTED_KERNEL_BRANCH", "ROOTFS_EXPECTED_BRANCH",
@@ -100,7 +100,7 @@ print(json.dumps(out, ensure_ascii=False))
     bash_code = r'''
 set -e
 PROFILE_NAME="" PROFILE_DESC="" CHIP_FAMILY=""
-PROFILE_VISIBILITY="public" PROFILE_OWNER=""
+PROFILE_VISIBILITY="public" PROFILE_OWNER="" PROFILE_ARCHIVE_KEY=""
 SDK_DIR="" SDK_USER="" ROOTFS_REPO=""
 SDK_ROOTFS_OUT="" SDK_KERNEL_GIT_DIR="" SDK_UPDATE_IMG_PATH=""
 SDK_EXPECTED_KERNEL_BRANCH="" ROOTFS_EXPECTED_BRANCH=""
@@ -124,6 +124,7 @@ export RK_P_PROFILE_DESC="${PROFILE_DESC:-}"
 export RK_P_CHIP_FAMILY="${CHIP_FAMILY:-}"
 export RK_P_PROFILE_VISIBILITY="${PROFILE_VISIBILITY:-public}"
 export RK_P_PROFILE_OWNER="${PROFILE_OWNER:-}"
+export RK_P_PROFILE_ARCHIVE_KEY="${PROFILE_ARCHIVE_KEY:-}"
 export RK_P_SDK_DIR="${SDK_DIR:-}"
 export RK_P_SDK_USER="${SDK_USER:-}"
 export RK_P_ROOTFS_REPO="${ROOTFS_REPO:-}"
@@ -181,6 +182,7 @@ python3 -c "$2"
     if vis not in ("public", "private"):
         vis = "public"
     owner = (data.get("PROFILE_OWNER") or "").strip()
+    archive_key = (data.get("PROFILE_ARCHIVE_KEY") or "").strip()
 
     data["id"] = file_id
     data["file_name"] = file_id
@@ -188,9 +190,10 @@ python3 -c "$2"
     data["PROFILE_NAME"] = profile_name
     data["PROFILE_VISIBILITY"] = vis
     data["PROFILE_OWNER"] = owner
+    data["PROFILE_ARCHIVE_KEY"] = archive_key
     data["visibility"] = vis
     data["owner"] = owner
-    data["profile_safe"] = re.sub(r"[^A-Za-z0-9._-]", "_", profile_name)
+    data["profile_safe"] = re.sub(r"[^A-Za-z0-9._-]", "_", archive_key or profile_name)
     data["SDK_USER"] = sdk_user
     data["SDK_KERNEL_GIT_DIR"] = kgit_dir
     data["SDK_UPDATE_IMG_PATH"] = update_img
@@ -690,13 +693,22 @@ class Inspector:
         if board_san_mode:
             extra_board_lines += f"BOARD_SANITIZE_MODE={_q(board_san_mode)}\n"
 
+        archive_key = str(ex.get("PROFILE_ARCHIVE_KEY", "") or "").strip()
+        if not archive_key and owner and existing is None:
+            owner_safe = re.sub(r"[^A-Za-z0-9._-]", "_", owner)
+            name_safe = re.sub(r"[^A-Za-z0-9._-]", "_", profile_name)
+            archive_key = f"{owner_safe}__{name_safe}"
+
+        archive_key_line = f"PROFILE_ARCHIVE_KEY={_q(archive_key)}\n" if archive_key else ""
+
         content = (
             f"# 由 Web 控制台维护 (归属: {owner or '公共共享'}, 可见性: {visibility})\n\n"
             f"PROFILE_NAME={_q(profile_name)}\n"
             f"PROFILE_DESC={_q(desc)}\n"
             f"CHIP_FAMILY={_q(chip)}\n"
             f"PROFILE_VISIBILITY={_q(visibility)}\n"
-            f"PROFILE_OWNER={_q(owner)}\n\n"
+            f"PROFILE_OWNER={_q(owner)}\n"
+            f"{archive_key_line}\n"
             f"SDK_DIR={_q(sdk_dir)}\n"
             f"SDK_USER={_q(sdk_user)}\n"
             f"ROOTFS_REPO={_q(rootfs_repo)}\n"
@@ -732,12 +744,19 @@ class Inspector:
         if not clean or not re.match(r"^[A-Za-z0-9._-]+$", clean):
             raise ValueError("Profile 名称仅允许字母、数字、点、下划线和连字符")
 
-        fname = f"{clean}.local.conf"
+        owner = user["username"]
+        owner_safe = re.sub(r"[^A-Za-z0-9._-]", "_", owner)
+        # Namespace filename by creator so different accounts can freely use identical Profile names without collision or privacy leaks
+        fname = f"u_{owner_safe}__{clean}.local.conf"
         target_path = self.profiles_dir / fname
         if target_path.exists():
-            raise ValueError(f"Profile 文件已存在: {fname}，请更换名称或直接编辑已有配置")
+            raise ValueError(f"您已创建过同名 Profile ({clean})，请更换名称或直接编辑已有配置")
 
-        owner = user["username"]
+        # Also block duplicate display name within the same user's own profiles
+        for existing in self._list_all_profiles_raw():
+            if existing.get("owner") == owner and existing.get("PROFILE_NAME") == clean:
+                raise ValueError(f"您已创建过同名 Profile ({clean})，请更换名称或直接编辑已有配置")
+
         content, rootfs_repo = self._render_profile_content(params, profile_name=clean, owner=owner, existing=None)
         self.write_config_file(f"profile:{fname}", content, user=user, allow_create=True)
         prof = self.get_profile(fname, user=user)
@@ -1366,4 +1385,155 @@ done
             "key": key,
             "path": str(path),
             "backup_path": backup_path,
+        }
+
+    def _detect_dir_hints(self, dir_path: str) -> List[str]:
+        hints: List[str] = []
+        try:
+            has_git = os.path.exists(os.path.join(dir_path, ".git"))
+            if os.path.isfile(os.path.join(dir_path, "build.sh")) or os.path.isdir(os.path.join(dir_path, "rockdev")):
+                hints.append("SDK")
+            if has_git and (os.path.isfile(os.path.join(dir_path, "base.conf")) or os.path.isdir(os.path.join(dir_path, "overlay"))):
+                hints.append("ROOTFS 仓")
+            elif has_git:
+                hints.append("Git")
+        except Exception:
+            pass
+        return hints
+
+    def _quick_fs_roots(self) -> List[Dict[str, str]]:
+        roots: List[Dict[str, str]] = []
+        seen = set()
+
+        def _add(label: str, path_str: str) -> None:
+            if not path_str or not os.path.isdir(path_str):
+                return
+            norm = os.path.normpath(path_str)
+            if norm in seen:
+                return
+            seen.add(norm)
+            roots.append({"label": label, "path": norm})
+
+        # Discover mounted subdirectories under /mnt and /media
+        if os.path.isdir("/mnt"):
+            try:
+                for ent in sorted(os.scandir("/mnt"), key=lambda e: e.name):
+                    if ent.is_dir(follow_symlinks=True) and not ent.name.startswith("."):
+                        _add(f"/mnt/{ent.name}", ent.path)
+            except Exception:
+                pass
+            _add("/mnt", "/mnt")
+
+        invoker = _default_sdk_user()
+        try:
+            inv_home = pwd.getpwnam(invoker).pw_dir
+            _add(f"构建用户主目录 ({invoker})", inv_home)
+        except Exception:
+            pass
+
+        _add("/home", "/home")
+        _add("rootfs-kit 工具目录", str(self.tool_dir))
+        _add("/tmp", "/tmp")
+        _add("根目录 /", "/")
+        return roots
+
+    def browse_filesystem(
+        self,
+        raw_path: str = "",
+        mode: str = "any",
+        show_hidden: bool = False,
+    ) -> Dict[str, Any]:
+        """Read-only server filesystem browser for picking SDK/repo/image paths in Web GUI."""
+        if mode not in ("dir", "file", "any"):
+            mode = "any"
+        quick_roots = self._quick_fs_roots()
+
+        target = (raw_path or "").strip()
+        if not target:
+            target = quick_roots[0]["path"] if quick_roots else "/"
+
+        # If target is a file or does not exist yet, walk up to nearest existing directory
+        target = os.path.normpath(target)
+        if not target.startswith("/"):
+            target = "/"
+        fallback_note = ""
+        probe = target
+        while probe != "/" and not os.path.isdir(probe):
+            parent = os.path.dirname(probe)
+            if parent == probe:
+                probe = "/"
+                break
+            probe = parent
+        if probe != target:
+            fallback_note = f"路径 {target} 尚不存在或为文件，已定位到目录 {probe}"
+        cur_dir = probe
+
+        entries: List[Dict[str, Any]] = []
+        error_msg = ""
+        truncated = False
+        max_entries = 500
+        try:
+            raw_items = list(os.scandir(cur_dir))
+            dirs = []
+            files = []
+            for ent in raw_items:
+                name = ent.name
+                if not show_hidden and name.startswith("."):
+                    continue
+                try:
+                    is_dir = ent.is_dir(follow_symlinks=True)
+                except OSError:
+                    is_dir = False
+                if mode == "dir" and not is_dir:
+                    continue
+                try:
+                    st = ent.stat(follow_symlinks=True)
+                    size = 0 if is_dir else st.st_size
+                    mtime = datetime.fromtimestamp(st.st_mtime).astimezone().strftime("%Y-%m-%d %H:%M")
+                except OSError:
+                    size = 0
+                    mtime = ""
+                rec = {
+                    "name": name,
+                    "path": os.path.join(cur_dir, name),
+                    "is_dir": is_dir,
+                    "size_bytes": size,
+                    "mtime": mtime,
+                    "hints": self._detect_dir_hints(ent.path) if is_dir else [],
+                }
+                if is_dir:
+                    dirs.append(rec)
+                else:
+                    files.append(rec)
+            dirs.sort(key=lambda x: x["name"].lower())
+            files.sort(key=lambda x: x["name"].lower())
+            combined = dirs + files
+            if len(combined) > max_entries:
+                truncated = True
+                combined = combined[:max_entries]
+            entries = combined
+        except PermissionError:
+            error_msg = f"无权读取目录: {cur_dir}"
+        except Exception as exc:
+            error_msg = f"读取目录失败: {exc}"
+
+        # Breadcrumbs
+        breadcrumbs: List[Dict[str, str]] = [{"name": "/", "path": "/"}]
+        if cur_dir != "/":
+            acc = ""
+            for part in cur_dir.strip("/").split("/"):
+                acc += "/" + part
+                breadcrumbs.append({"name": part, "path": acc})
+
+        parent_dir = os.path.dirname(cur_dir) if cur_dir != "/" else ""
+        return {
+            "current_path": cur_dir,
+            "parent": parent_dir,
+            "current_hints": self._detect_dir_hints(cur_dir),
+            "breadcrumbs": breadcrumbs,
+            "quick_roots": quick_roots,
+            "entries": entries,
+            "truncated": truncated,
+            "fallback_note": fallback_note,
+            "error": error_msg,
         }

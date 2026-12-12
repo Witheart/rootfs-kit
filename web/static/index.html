@@ -257,7 +257,10 @@
                 <div id="wiz-panel-board-img" class="mode-panel mt-12 hidden">
                   <label class="field">
                     <span>本地镜像文件或 rootfs 目录绝对路径</span>
-                    <input type="text" id="wiz-board-img" placeholder="例如 /path/to/rootfs.ext4 或 /path/to/rootfs_dir" />
+                    <div class="path-input-group">
+                      <input type="text" id="wiz-board-img" placeholder="例如 /path/to/rootfs.ext4 或 /path/to/rootfs_dir" />
+                      <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="wiz-board-img" data-mode="any" data-title="选择本地镜像文件或 rootfs 目录">浏览...</button>
+                    </div>
                   </label>
                 </div>
 
@@ -378,7 +381,10 @@
                     </div>
                     <label class="field mt-8">
                       <span>自定义 rootfs.ext4 输出路径（可选，留空输出到 Profile 默认位置）</span>
-                      <input type="text" id="wiz-output-path" placeholder="例如 /tmp/test_rootfs.ext4" />
+                      <div class="path-input-group">
+                        <input type="text" id="wiz-output-path" placeholder="例如 /tmp/test_rootfs.ext4" />
+                        <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="wiz-output-path" data-mode="any" data-title="选择输出目录或已有镜像文件">浏览...</button>
+                      </div>
                     </label>
                   </div>
                 </details>
@@ -678,6 +684,49 @@
     </main>
   </div>
 
+  <!-- 服务器路径/文件浏览选择器模态框 -->
+  <div id="fs-browser-modal" class="modal-overlay modal-overlay-top hidden">
+    <div class="fs-modal-card">
+      <div class="modal-header">
+        <div>
+          <span id="fs-mode-badge" class="badge badge-info">选择目录</span>
+          <h3 id="fs-title" class="mt-4">浏览构建机文件系统</h3>
+        </div>
+        <button type="button" id="fs-close" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+      <div class="fs-toolbar">
+        <div class="inline-action">
+          <button type="button" id="fs-up-btn" class="btn btn-secondary btn-sm">↑ 上级</button>
+          <input type="text" id="fs-path-input" class="mono flex-1" placeholder="/mnt/..." />
+          <button type="button" id="fs-go-btn" class="btn btn-secondary btn-sm">前往</button>
+          <input type="text" id="fs-filter" style="max-width:170px" placeholder="过滤当前目录..." />
+          <label class="inline-check small">
+            <input type="checkbox" id="fs-show-hidden" />
+            <span>隐藏文件</span>
+          </label>
+        </div>
+        <div id="fs-breadcrumbs" class="fs-breadcrumbs"></div>
+        <div id="fs-note" class="small muted hidden"></div>
+      </div>
+      <div class="fs-body">
+        <div id="fs-quick-roots" class="fs-sidebar"></div>
+        <div class="fs-main">
+          <div id="fs-list" class="fs-list"></div>
+        </div>
+      </div>
+      <div class="fs-footer">
+        <div class="small mono" style="flex:1;min-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+          已选: <strong id="fs-selected-preview">-</strong>
+        </div>
+        <div class="inline-action">
+          <button type="button" id="fs-pick-cur-btn" class="btn btn-secondary btn-sm">选择当前目录</button>
+          <button type="button" id="fs-cancel-btn" class="btn btn-ghost btn-sm">取消</button>
+          <button type="button" id="fs-confirm-btn" class="btn btn-primary btn-sm">确认选择</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 新建 / GUI 编辑 Profile 模态框 -->
   <div id="new-profile-modal" class="modal-overlay hidden">
     <div class="modal-card" style="max-width:740px;max-height:92vh;overflow-y:auto">
@@ -717,7 +766,10 @@
         <div class="grid-2">
           <label class="field">
             <span>SDK 根目录 (SDK_DIR，留空为无 SDK 独立模式)</span>
-            <input type="text" id="np-sdk-dir" placeholder="例如 /path/to/RK3588_linux_5.10.160" />
+            <div class="path-input-group">
+              <input type="text" id="np-sdk-dir" placeholder="点击右侧“浏览...”选择宿主机 SDK 目录" />
+              <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="np-sdk-dir" data-mode="dir" data-title="选择 SDK 根目录">浏览...</button>
+            </div>
           </label>
           <label class="field">
             <span>SDK 执行用户 (SDK_USER，留空默认宿主机构建用户)</span>
@@ -727,18 +779,27 @@
 
         <label class="field">
           <span>根文件系统 Git 数据仓目录 (ROOTFS_REPO)</span>
-          <input type="text" id="np-rootfs-repo" placeholder="例如 /path/to/RK3588_rootfs" />
+          <div class="path-input-group">
+            <input type="text" id="np-rootfs-repo" placeholder="点击右侧“浏览...”选择根文件系统 Git 仓库目录" />
+            <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="np-rootfs-repo" data-mode="dir" data-title="选择根文件系统 Git 数据仓目录">浏览...</button>
+          </div>
         </label>
         <div id="np-repo-ref-warn" class="alert alert-warn hidden"></div>
 
         <div class="grid-2">
           <label class="field">
             <span>rootfs 输出路径 (SDK_ROOTFS_OUT)</span>
-            <input type="text" id="np-rootfs-out" placeholder="留空默认 &lt;SDK_DIR&gt;/rockdev/rootfs.ext4" />
+            <div class="path-input-group">
+              <input type="text" id="np-rootfs-out" placeholder="留空默认 &lt;SDK_DIR&gt;/rockdev/rootfs.ext4" />
+              <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="np-rootfs-out" data-mode="any" data-fallback-from="np-sdk-dir" data-title="选择 rootfs 输出文件或目录">浏览...</button>
+            </div>
           </label>
           <label class="field">
             <span>发布归档目录 (RELEASE_OUT_DIR)</span>
-            <input type="text" id="np-release-dir" placeholder="留空默认工具仓 out/" />
+            <div class="path-input-group">
+              <input type="text" id="np-release-dir" placeholder="留空默认工具仓 out/" />
+              <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="np-release-dir" data-mode="dir" data-title="选择发布归档根目录">浏览...</button>
+            </div>
           </label>
         </div>
 
@@ -772,11 +833,29 @@
               <label class="field"><span>后置命令 (SDK_POST_UPDATEIMG_CMD，可选)</span><input type="text" id="np-cmd-post" placeholder="全量包生成后执行" /></label>
             </div>
             <div class="grid-2">
-              <label class="field"><span>Kernel Git 目录（留空默认 &lt;SDK_DIR&gt;/kernel）</span><input type="text" id="np-kgit-dir" /></label>
-              <label class="field"><span>全量包路径（留空默认 &lt;SDK_DIR&gt;/rockdev/update.img）</span><input type="text" id="np-update-img" /></label>
+              <label class="field">
+                <span>Kernel Git 目录（留空默认 &lt;SDK_DIR&gt;/kernel）</span>
+                <div class="path-input-group">
+                  <input type="text" id="np-kgit-dir" />
+                  <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="np-kgit-dir" data-mode="dir" data-fallback-from="np-sdk-dir" data-title="选择 SDK Kernel Git 目录">浏览...</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>全量包路径（留空默认 &lt;SDK_DIR&gt;/rockdev/update.img）</span>
+                <div class="path-input-group">
+                  <input type="text" id="np-update-img" />
+                  <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="np-update-img" data-mode="any" data-fallback-from="np-sdk-dir" data-title="选择全量 update.img 路径">浏览...</button>
+                </div>
+              </label>
               <label class="field"><span>Kernel 期望分支强校验（可选，留空不校验）</span><input type="text" id="np-exp-kbranch" /></label>
               <label class="field"><span>数据仓期望分支强校验（可选，留空不校验）</span><input type="text" id="np-exp-rbranch" /></label>
-              <label class="field"><span>临时工作区 (WORK_BASE)</span><input type="text" id="np-work-base" value="/tmp/rootfs_kit_work" /></label>
+              <label class="field">
+                <span>临时工作区 (WORK_BASE)</span>
+                <div class="path-input-group">
+                  <input type="text" id="np-work-base" value="/tmp/rootfs_kit_work" />
+                  <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="np-work-base" data-mode="dir" data-title="选择临时工作区目录">浏览...</button>
+                </div>
+              </label>
               <label class="field"><span>自动 LFS 保护阈值 (MB)</span><input type="text" id="np-lfs-mb" value="2" /></label>
             </div>
           </div>

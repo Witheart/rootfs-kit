@@ -340,6 +340,13 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"path": repo_path, "references": refs})
                 return
 
+            if path == "/api/fs/browse":
+                req_path = qs.get("path", [""])[0]
+                mode = qs.get("mode", ["any"])[0]
+                show_hidden = qs.get("hidden", ["0"])[0] in ("1", "true", "True")
+                self._send_json(200, self.ctx.inspector.browse_filesystem(req_path, mode=mode, show_hidden=show_hidden))
+                return
+
             m = re.match(r"^/api/profiles/([^/]+)/detail$", path)
             if m:
                 pid = urllib.parse.unquote(m.group(1))
