@@ -28,6 +28,7 @@ BASE_LABEL=""
 FS_LABEL="rootfs"
 EXTRA_SPACE_MB="256"
 REMOVE_OLD_ARCHIVE=1
+COMPRESS_ZST=1
 COMMIT_MSG=""
 GIT_AUTHOR_NAME=""
 GIT_AUTHOR_EMAIL=""
@@ -54,6 +55,8 @@ show_help() {
   --extra-space-mb <MB>         打包预留空间 MB (默认 256)
   --keep-old-archive            保留原分支根目录的旧归档文件（默认当源为 .7z/.zst 且位于当前分支时自动 git rm）
   --remove-old-archive          建底座后从当前分支移除旧归档文件（历史提交完整保留）
+  --compress-zst                使用 zstd 压缩底座为 .img.zst（默认开启，缩小 ~65% 避免 GitBlit LFS 大文件超时）
+  --no-compress-zst             不压缩，直接保存裸 .img 底座
   -m, --message <msg>           独立提交说明
   --git-author-name <name>      Git 提交作者姓名
   --git-author-email <email>    Git 提交作者邮箱
@@ -77,6 +80,8 @@ while [[ $# -gt 0 ]]; do
         --extra-space-mb) EXTRA_SPACE_MB="$2"; shift 2 ;;
         --keep-old-archive) REMOVE_OLD_ARCHIVE=0; shift ;;
         --remove-old-archive) REMOVE_OLD_ARCHIVE=1; shift ;;
+        --compress-zst) COMPRESS_ZST=1; shift ;;
+        --no-compress-zst) COMPRESS_ZST=0; shift ;;
         -m|--message) COMMIT_MSG="$2"; shift 2 ;;
         --git-author-name) GIT_AUTHOR_NAME="$2"; shift 2 ;;
         --git-author-email) GIT_AUTHOR_EMAIL="$2"; shift 2 ;;
@@ -477,8 +482,32 @@ else
     echo "  ✓ 镜像类型校验通过: ${FILE_DESC}"
 fi
 
+FINAL_BASE_FILE="$EXTRACTED_IMG"
+if [[ $COMPRESS_ZST -eq 1 ]]; then
+    if command -v zstd >/dev/null 2>&1; then
+        if [[ "${SRC_BASE,,}" == *.img.zst || "${SRC_BASE,,}" == *.ext4.zst ]]; then
+            # Source is already a valid zstd-compressed ext4 image; reuse it directly after superblock verification!
+            TARGET_FILENAME="${TARGET_FILENAME}.zst"
+            FINAL_BASE_FILE="${EXT_DIR}/${TARGET_FILENAME}"
+            cp --reflink=auto "$SRC_MATERIALIZED" "$FINAL_BASE_FILE"
+            rm -f "$EXTRACTED_IMG"
+            echo "  ✓ 源文件已是有效 zst 镜像，直接复用: ${TARGET_FILENAME}"
+        else
+            TARGET_FILENAME="${TARGET_FILENAME}.zst"
+            FINAL_BASE_FILE="${EXT_DIR}/${TARGET_FILENAME}"
+            echo "  正在使用 zstd 压缩底座镜像 (-T0 -3) -> ${TARGET_FILENAME} ..."
+            zstd -T0 -3 -f "$EXTRACTED_IMG" -o "$FINAL_BASE_FILE"
+            rm -f "$EXTRACTED_IMG"
+            ZST_SIZE_BYTES="$(stat -c%s "$FINAL_BASE_FILE")"
+            echo "  ✓ zstd 压缩完成: ${TARGET_FILENAME} (${ZST_SIZE_BYTES} bytes, 原 ${IMG_SIZE_BYTES} bytes)"
+        fi
+    else
+        echo "  ! 未安装 zstd，自动回退为未压缩裸镜像: ${TARGET_FILENAME}"
+    fi
+fi
+
 echo "  正在计算底座 SHA-256 校验值..."
-FINAL_SHA256="$(sha256sum "$EXTRACTED_IMG" | awk '{print $1}')"
+FINAL_SHA256="$(sha256sum "$FINAL_BASE_FILE" | awk '{print $1}')"
 echo "  BASE_SHA256=${FINAL_SHA256}"
 
 rk_emit_stage "base_write_config"
@@ -490,7 +519,7 @@ echo "============================================================"
 BASE_REL_PATH="base/${TARGET_FILENAME}"
 BASE_ABS_PATH="${REPO_DIR}/${BASE_REL_PATH}"
 mkdir -p "${REPO_DIR}/base"
-mv -f "$EXTRACTED_IMG" "$BASE_ABS_PATH"
+mv -f "$FINAL_BASE_FILE" "$BASE_ABS_PATH"
 chmod 0644 "$BASE_ABS_PATH"
 chown_to_sdk_user "${REPO_DIR}/base"
 echo "  ✓ 已放置底座镜像: ${BASE_REL_PATH}"
@@ -626,10 +655,11 @@ if [[ $AUTO_PUSH -eq 1 ]]; then
     echo "============================================================"
     ASK_PFX="$(git_askpass_prefix)"
     UPSTREAM_REF="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null || true")"
+    GIT_PUSH_SAFE="git -c lfs.activitytimeout=600 -c lfs.concurrenttransfers=1 -c http.postBuffer=524288000"
     if [[ -n "$UPSTREAM_REF" ]]; then
-        run_as_sdk_user "${ASK_PFX}git -C $(esc_q "$REPO_DIR") push"
+        run_as_sdk_user "${ASK_PFX}${GIT_PUSH_SAFE} -C $(esc_q "$REPO_DIR") push"
     else
-        run_as_sdk_user "${ASK_PFX}git -C $(esc_q "$REPO_DIR") push -u origin HEAD"
+        run_as_sdk_user "${ASK_PFX}${GIT_PUSH_SAFE} -C $(esc_q "$REPO_DIR") push -u origin HEAD"
     fi
     PUSHED_JSON="true"
     echo "  ✓ 已成功推送到远端 origin（含 Git LFS 对象）"

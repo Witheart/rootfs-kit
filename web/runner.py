@@ -37,7 +37,8 @@ STAGE_LABELS = {
     "sync_ko": "同步内核模块 (.ko)",
     "extract_diff": "提取根文件系统差异",
     "pack_rootfs": "打包 rootfs.ext4",
-    "git_commit": "Git 提交与推送",
+    "git_commit": "Git 本地提交",
+    "git_push": "推送到远端 origin",
     "sdk_firmware": "SDK firmware",
     "sdk_updateimg": "生成全量 update.img",
     "sdk_post_updateimg": "SDK 后置钩子",
@@ -769,6 +770,7 @@ class JobManager:
         fs_label = str(params.get("fs_label") or "rootfs").strip() or "rootfs"
         extra_space_mb = str(params.get("extra_space_mb") or "256").strip() or "256"
         remove_old_archive = bool(params.get("remove_old_archive", True))
+        compress_zst = bool(params.get("compress_zst", True))
         commit_msg = str(params.get("commit_msg") or "").strip()
         auto_push = bool(params.get("auto_push", False))
         dry_run = bool(params.get("dry_run", False))
@@ -875,6 +877,12 @@ class JobManager:
             else:
                 argv.append("--keep-old-archive")
                 display_argv.append("--keep-old-archive")
+        if compress_zst:
+            argv.append("--compress-zst")
+            display_argv.append("--compress-zst")
+        else:
+            argv.append("--no-compress-zst")
+            display_argv.append("--no-compress-zst")
         if auto_push:
             argv.append("--auto-push")
             display_argv.append("--auto-push")

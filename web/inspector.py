@@ -1316,8 +1316,9 @@ class Inspector:
                 env_extra["GIT_ASKPASS"] = str(askpass)
 
             p_up = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], timeout=10)
-            cmd = ["git", "-C", repo_dir, "push"] if (p_up.returncode == 0 and p_up.stdout.strip()) else ["git", "-C", repo_dir, "push", "-u", "origin", "HEAD"]
-            p = run_as_user(sdk_user, cmd, env_extra=env_extra, timeout=600)
+            git_safe = ["git", "-c", "lfs.activitytimeout=600", "-c", "lfs.concurrenttransfers=1", "-c", "http.postBuffer=524288000", "-C", repo_dir]
+            cmd = (git_safe + ["push"]) if (p_up.returncode == 0 and p_up.stdout.strip()) else (git_safe + ["push", "-u", "origin", "HEAD"])
+            p = run_as_user(sdk_user, cmd, env_extra=env_extra, timeout=900)
             if p.returncode != 0:
                 err = (p.stderr or p.stdout or "").strip()
                 raise RuntimeError(f"git push 失败: {err or '认证失败或远端不可达'}")

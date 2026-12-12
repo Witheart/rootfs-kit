@@ -487,8 +487,10 @@ tr:hover td { background: var(--hover-tint); }
   background: var(--bg-sub); border: 1px solid var(--border); color: var(--muted);
   white-space: nowrap; flex-shrink: 0;
 }
-.stage-pill.done { border-color: rgba(69, 164, 119, 0.45); color: var(--success-fg); background: rgba(69, 164, 119, 0.12); }
-.stage-pill.active { border-color: var(--info); color: var(--text-strong); background: rgba(93, 158, 201, 0.2); }
+.stage-pill.done { border-color: rgba(87, 171, 90, 0.45); color: var(--success-fg); background: rgba(87, 171, 90, 0.12); }
+.stage-pill.active { border-color: var(--info); color: var(--text-strong); background: rgba(83, 155, 245, 0.2); }
+.stage-pill.failed { border-color: rgba(229, 83, 75, 0.55); color: var(--danger-fg); background: rgba(229, 83, 75, 0.15); }
+.stage-pill.cancelled { border-color: rgba(198, 144, 38, 0.55); color: var(--warn-fg); background: rgba(198, 144, 38, 0.15); }
 
 .prompt-banner-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .term-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; }

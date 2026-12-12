@@ -1723,10 +1723,10 @@ if [[ "$COMPRESS_MODE" != "none" ]]; then
     rk_timer_end
 fi
 
-# Step 6: Optional Git commit & push inside REPO_DIR
+# Step 6: Optional Git local commit inside REPO_DIR (push is deferred to Step 9 after update.img & archive)
 if [[ $AUTO_COMMIT -eq 1 ]]; then
     rk_update_lock_stage "git_commit"
-    rk_timer_start "Git 提交/推送"
+    rk_timer_start "Git 本地提交"
     echo "[Step 6] 提交数据仓 Git 变更 (以 ${SDK_USER})..."
     ESC_COMMIT_MSG=""
     printf -v ESC_COMMIT_MSG '%q' "$COMMIT_MSG"
@@ -1748,15 +1748,6 @@ if [[ $AUTO_COMMIT -eq 1 ]]; then
         fi
     done
     run_as_sdk_user "cd '$REPO_DIR' && git add -A .gitattributes overlay meta${EXTRA_STAGE_ARGS} && if git diff --cached --quiet; then echo '数据仓 Git 无新变更，跳过 commit'; else ${GIT_COMMIT_PREFIX} commit -m ${ESC_COMMIT_MSG}; fi"
-    if [[ $AUTO_PUSH -eq 1 ]]; then
-        PUSH_ENV="GIT_TERMINAL_PROMPT=0"
-        if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then
-            ESC_PUSH_ASKPASS=""
-            printf -v ESC_PUSH_ASKPASS '%q' "${ROOTFS_KIT_GIT_ASKPASS}"
-            PUSH_ENV="GIT_ASKPASS=${ESC_PUSH_ASKPASS} GIT_TERMINAL_PROMPT=0"
-        fi
-        run_as_sdk_user "cd '$REPO_DIR' && if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then ${PUSH_ENV} git push; else ${PUSH_ENV} git push -u origin HEAD; fi"
-    fi
     rk_timer_end
 fi
 
@@ -1804,6 +1795,22 @@ if [[ -n "$LAST_ARCH_DIR" ]]; then
     rk_timer_end
 else
     RK_CUR_TIMER_LABEL=""
+fi
+
+# Step 9: Optional Git push to origin (runs LAST so remote/LFS errors never abort update.img & archive)
+if [[ $AUTO_COMMIT -eq 1 && $AUTO_PUSH -eq 1 ]]; then
+    rk_update_lock_stage "git_push"
+    rk_timer_start "推送到远端 origin"
+    echo "[Step 9] 推送数据仓分支与 Git LFS 对象到 origin (以 ${SDK_USER})..."
+    PUSH_ENV="GIT_TERMINAL_PROMPT=0"
+    if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then
+        ESC_PUSH_ASKPASS=""
+        printf -v ESC_PUSH_ASKPASS '%q' "${ROOTFS_KIT_GIT_ASKPASS}"
+        PUSH_ENV="GIT_ASKPASS=${ESC_PUSH_ASKPASS} GIT_TERMINAL_PROMPT=0"
+    fi
+    GIT_PUSH_SAFE="git -c lfs.activitytimeout=600 -c lfs.concurrenttransfers=1 -c http.postBuffer=524288000"
+    run_as_sdk_user "cd '$REPO_DIR' && if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then ${PUSH_ENV} ${GIT_PUSH_SAFE} push; else ${PUSH_ENV} ${GIT_PUSH_SAFE} push -u origin HEAD; fi"
+    rk_timer_end
 fi
 
 TOTAL_ELAPSED=$(( $(date +%s) - RK_BUILD_START_EPOCH ))

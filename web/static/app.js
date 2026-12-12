@@ -2606,6 +2606,7 @@
     $('bm-local-file').value = '';
     $('bm-git-user').value = (state.user && state.user.preferences && state.user.preferences.git_push_user) || '';
     $('bm-git-pass').value = '';
+    $('bm-compress-zst').checked = true;
     $('bm-auto-push').checked = false;
     $('bm-error').classList.add('hidden');
     $('bm-lfs-cache-badge').classList.add('hidden');
@@ -2758,6 +2759,7 @@
         source_mode: mode,
         base_label: $('bm-base-label').value.trim(),
         commit_msg: commitMsg,
+        compress_zst: $('bm-compress-zst').checked,
         auto_push: autoPush,
         git_user: $('bm-git-user').value.trim(),
         git_password: $('bm-git-pass').value,
@@ -2934,8 +2936,18 @@
     $('jd-stages').innerHTML = stages.map((st, idx) => {
       const isLast = idx === stages.length - 1;
       let cls = 'done';
-      if (isLast && (job.status === 'running' || job.status === 'waiting_input')) cls = 'active';
-      return `<span class="stage-pill ${cls}">${cls === 'done' ? '✓ ' : '● '}${escHtml(st.label || st.stage)}</span>`;
+      let icon = '✓ ';
+      if (isLast && (job.status === 'running' || job.status === 'waiting_input')) {
+        cls = 'active';
+        icon = '● ';
+      } else if (isLast && job.status === 'failed') {
+        cls = 'failed';
+        icon = '✕ ';
+      } else if (isLast && job.status === 'cancelled') {
+        cls = 'cancelled';
+        icon = '■ ';
+      }
+      return `<span class="stage-pill ${cls}">${icon}${escHtml(st.label || st.stage)}</span>`;
     }).join('');
 
     // Pending prompt
