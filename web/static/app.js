@@ -3325,14 +3325,19 @@
           <div class="archive-files">
             ${(a.files || []).map((f) => {
               const dlUrl = `/api/archives/download?profile=${encodeURIComponent(a.profile_safe)}&release=${encodeURIComponent(a.release)}&file=${encodeURIComponent(f.name)}${opParam}`;
+              const canPreview = isPreviewableArchiveFile(f.name, f.size_bytes);
+              const titleHtml = canPreview
+                ? `<button type="button" class="file-preview-link" title="点击直接查看内容" onclick="window._previewArchiveFile('${escJsAttr(dlUrl)}','${escJsAttr(f.name)}','${escJsAttr(`${a.profile_name} / ${a.release} · ${formatBytes(f.size_bytes)}`)}')">${escHtml(f.name)}</button>`
+                : `<strong class="mono">${escHtml(f.name)}</strong>`;
               return `
                 <div class="archive-file-row">
                   <div>
-                    <strong class="mono">${escHtml(f.name)}</strong>
+                    ${titleHtml}
                     <span class="small muted"> · ${formatBytes(f.size_bytes)}</span>
                     ${f.sha256 ? `<div class="small mono muted">SHA256: ${escHtml(f.sha256)}</div>` : ''}
                   </div>
                   <div class="header-actions">
+                    ${canPreview ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window._previewArchiveFile('${escJsAttr(dlUrl)}','${escJsAttr(f.name)}','${escJsAttr(`${a.profile_name} / ${a.release} · ${formatBytes(f.size_bytes)}`)}')">查看</button>` : ''}
                     ${f.sha256 ? `<button class="btn btn-ghost btn-xs" onclick="window._copyText('${escJsAttr(f.sha256)}','已复制 SHA-256')">复制 SHA256</button>` : ''}
                     <a class="btn btn-primary btn-xs" href="${dlUrl}" download="${escHtml(f.name)}">下载文件</a>
                   </div>
@@ -3345,6 +3350,45 @@
       showToast(err.message, 'err');
     }
   }
+
+  function isPreviewableArchiveFile(name, sizeBytes) {
+    if (sizeBytes > 5 * 1024 * 1024) return false;
+    const base = String(name || '');
+    if (base === 'SHA256SUMS' || base === 'MANIFEST') return true;
+    return /\.(txt|env|log|conf|list|tsv|md|json|yaml|yml|sh)$/i.test(base);
+  }
+
+  let _lastPreviewText = '';
+  window._previewArchiveFile = async (dlUrl, filename, metaText) => {
+    const inlineUrl = `${dlUrl}&inline=1`;
+    $('tp-title').textContent = filename;
+    $('tp-meta').textContent = metaText || '';
+    $('tp-content').textContent = '正在加载文件内容...';
+    $('tp-open-tab').href = inlineUrl;
+    $('tp-download-btn').href = dlUrl;
+    $('tp-download-btn').setAttribute('download', filename);
+    _lastPreviewText = '';
+    $('text-preview-modal').classList.remove('hidden');
+    try {
+      const resp = await fetch(inlineUrl, { credentials: 'same-origin' });
+      if (!resp.ok) {
+        let msg = `读取失败 (HTTP ${resp.status})`;
+        try { const j = await resp.json(); if (j && j.error) msg = j.error; } catch (_) {}
+        $('tp-content').textContent = msg;
+        return;
+      }
+      const txt = await resp.text();
+      _lastPreviewText = txt;
+      $('tp-content').textContent = txt || '(空文件)';
+    } catch (err) {
+      $('tp-content').textContent = `加载失败: ${err.message}`;
+    }
+  };
+  $('tp-close').addEventListener('click', () => $('text-preview-modal').classList.add('hidden'));
+  $('tp-copy-btn').addEventListener('click', () => window._copyText(_lastPreviewText, '已复制文件内容'));
+  $('text-preview-modal').addEventListener('click', (e) => {
+    if (e.target === $('text-preview-modal')) $('text-preview-modal').classList.add('hidden');
+  });
 
   window._filterArchiveProfile = (profileSafe) => {
     const sel = $('arch-profile-filter');

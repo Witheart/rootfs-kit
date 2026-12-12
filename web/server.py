@@ -163,7 +163,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _serve_file_range(self, file_path: Path, download_name: Optional[str] = None) -> None:
+    def _serve_file_range(self, file_path: Path, download_name: Optional[str] = None, inline: bool = False) -> None:
         total = file_path.stat().st_size
         start = 0
         end = total - 1 if total > 0 else 0
@@ -206,11 +206,13 @@ class RequestHandler(BaseHTTPRequestHandler):
         quoted_fname = urllib.parse.quote(fname)
 
         self.send_response(status)
-        ctype = "text/plain; charset=utf-8" if fname.lower().endswith((".log", ".txt")) else "application/octet-stream"
+        is_text_file = inline or fname.lower().endswith((".log", ".txt", ".env", ".conf", ".list", ".tsv", ".md", ".json", ".yaml", ".yml")) or fname in ("SHA256SUMS", "MANIFEST")
+        ctype = "text/plain; charset=utf-8" if is_text_file else "application/octet-stream"
+        disp = "inline" if inline else "attachment"
         self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
-        self.send_header("Content-Disposition", f"attachment; filename=\"{fname}\"; filename*=UTF-8''{quoted_fname}")
+        self.send_header("Content-Disposition", f"{disp}; filename=\"{fname}\"; filename*=UTF-8''{quoted_fname}")
         self.send_header("Cache-Control", "no-store")
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
@@ -458,7 +460,14 @@ class RequestHandler(BaseHTTPRequestHandler):
                 rel = qs.get("release", [""])[0]
                 fname = qs.get("file", [""])[0]
                 op = qs.get("operator", [""])[0]
+                want_inline = qs.get("inline", ["0"])[0] in ("1", "true", "yes")
                 fpath = self.ctx.inspector.resolve_archive_file(pf, rel, fname, user=user, operator=op)
+                if want_inline:
+                    sz = fpath.stat().st_size
+                    if sz > 5 * 1024 * 1024:
+                        raise ValueError("文件超过 5MB，请直接下载查看")
+                    self._serve_file_range(fpath, inline=True)
+                    return
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "archive.download", {"profile": pf, "operator": op, "release": rel, "file": fname})
                 self._serve_file_range(fpath)
                 return

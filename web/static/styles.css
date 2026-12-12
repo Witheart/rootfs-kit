@@ -571,6 +571,12 @@ tr:hover td { background: var(--hover-tint); }
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   background: var(--bg-sub); border: 1px solid var(--border); border-radius: 7px; padding: 8px 12px;
 }
+.file-preview-link {
+  background: none; border: none; padding: 0; color: var(--info-fg);
+  font-family: var(--mono); font-size: 13px; font-weight: 600; cursor: pointer;
+  text-align: left;
+}
+.file-preview-link:hover { text-decoration: underline; }
 
 /* Admin Tabs & Code Editor */
 .sub-tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }

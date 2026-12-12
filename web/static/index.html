@@ -1460,6 +1460,28 @@
     </div>
   </div>
 
+  <!-- 归档文本文件在线预览模态框 -->
+  <div id="text-preview-modal" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width:780px">
+      <div class="modal-header">
+        <div>
+          <span class="badge badge-info">在线预览</span>
+          <h3 id="tp-title" class="mt-4 mono">-</h3>
+          <div id="tp-meta" class="small muted mt-4"></div>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="tp-copy-btn" class="btn btn-secondary btn-sm">复制内容</button>
+          <a id="tp-open-tab" class="btn btn-ghost btn-sm" href="#" target="_blank">新标签页</a>
+          <a id="tp-download-btn" class="btn btn-primary btn-sm" href="#" download>下载</a>
+          <button type="button" id="tp-close" class="btn btn-ghost btn-sm">关闭</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <pre id="tp-content" class="terminal" style="min-height:200px;max-height:62vh"></pre>
+      </div>
+    </div>
+  </div>
+
   <script src="/app.js"></script>
 </body>
 </html>
