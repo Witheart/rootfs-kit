@@ -8,6 +8,7 @@ import pwd
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import tempfile
 import urllib.parse
@@ -2907,8 +2908,138 @@ done
             pass
         return kv
 
-    def list_archives(self, profile_filter: Optional[str] = None, user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    @staticmethod
+    def get_samba_shares() -> List[Dict[str, str]]:
+        """Dynamically parse browseable Samba shares from /etc/samba/smb.conf (longest path first)."""
+        conf = Path("/etc/samba/smb.conf")
+        if not conf.is_file():
+            return []
+        shares: List[Dict[str, str]] = []
+        cur_name = ""
+        cur_path = ""
+        cur_browse = True
+
+        def _flush() -> None:
+            if cur_name and cur_path and cur_browse and cur_name.lower() not in ("global", "printers", "print$", "homes"):
+                try:
+                    rp = os.path.realpath(cur_path)
+                    if os.path.isdir(rp):
+                        shares.append({"share": cur_name, "path": rp})
+                except Exception:
+                    pass
+
+        try:
+            for raw in conf.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw.strip()
+                if not line or line.startswith(("#", ";")):
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    _flush()
+                    cur_name = line[1:-1].strip()
+                    cur_path = ""
+                    cur_browse = True
+                    continue
+                if "=" in line and cur_name:
+                    k, v = line.split("=", 1)
+                    kl = k.strip().lower()
+                    vs = v.strip()
+                    if kl == "path":
+                        cur_path = vs
+                    elif kl in ("browseable", "browsable"):
+                        cur_browse = vs.lower() not in ("no", "false", "0")
+            _flush()
+        except Exception:
+            return []
+        shares.sort(key=lambda x: len(x["path"]), reverse=True)
+        return shares
+
+    @staticmethod
+    def detect_host_lan_ip() -> str:
+        """Best-effort LAN IP detection without external network traffic."""
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s.connect(("10.255.255.255", 1))
+                ip = s.getsockname()[0]
+                if ip and not ip.startswith("127."):
+                    return ip
+            finally:
+                s.close()
+        except Exception:
+            pass
+        try:
+            out = subprocess.check_output(["hostname", "-I"], text=True, timeout=2).strip().split()
+            for tok in out:
+                if "." in tok and not tok.startswith("127."):
+                    return tok
+        except Exception:
+            pass
+        return socket.gethostname()
+
+    def resolve_windows_unc_path(self, linux_path: str, host_ip: str = "", shares: Optional[List[Dict[str, str]]] = None) -> str:
+        """Translate a Linux path under a Samba share into a Windows File Explorer UNC path."""
+        if not linux_path:
+            return ""
+        sh_list = shares if shares is not None else self.get_samba_shares()
+        if not sh_list:
+            return ""
+        # Use normpath instead of realpath on the leaf so `.../latest` keeps its readable `latest` suffix!
+        parent_rp = os.path.realpath(os.path.dirname(linux_path))
+        norm_target = os.path.join(parent_rp, os.path.basename(linux_path)) if os.path.basename(linux_path) else parent_rp
+        for sh in sh_list:
+            base = sh["path"].rstrip("/")
+            if norm_target == base or norm_target.startswith(base + "/"):
+                rel = norm_target[len(base):].lstrip("/")
+                host = (host_ip or "").strip()
+                if not host or host in ("127.0.0.1", "localhost", "::1"):
+                    host = self.detect_host_lan_ip()
+                win_rel = rel.replace("/", "\\")
+                return f"\\\\{host}\\{sh['share']}\\{win_rel}" if win_rel else f"\\\\{host}\\{sh['share']}"
+        return ""
+
+    def _iter_profile_archive_roots(self, p: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> List[Tuple[Path, str]]:
+        """Return (archive_root_dir, operator_name) pairs for a Profile, isolating per-user archives."""
+        rel_base = Path(p["RELEASE_OUT_DIR"])
+        if not rel_base.is_dir():
+            return []
+        prof_dir_safe = re.sub(r"[^A-Za-z0-9._-]", "_", p.get("PROFILE_NAME") or p["profile_safe"])
+        is_admin = bool(user and user.get("role") == "admin")
+        uname = str((user or {}).get("username") or "").strip()
+        uname_safe = re.sub(r"[^A-Za-z0-9._-]", "_", uname).strip("_") if uname else ""
+
+        roots: List[Tuple[Path, str]] = []
+        seen: set = set()
+
+        def _add(root_p: Path, op: str) -> None:
+            if not root_p.is_dir():
+                return
+            key = str(root_p.resolve())
+            if key in seen:
+                return
+            seen.add(key)
+            roots.append((root_p, op))
+
+        # 1) New per-user isolated layout: <RELEASE_OUT_DIR>/<operator>/<PROFILE_NAME>/
+        if is_admin:
+            try:
+                for entry in sorted(rel_base.iterdir(), key=lambda x: x.name):
+                    if not entry.is_dir() or entry.is_symlink():
+                        continue
+                    cand = entry / prof_dir_safe
+                    if cand.is_dir():
+                        _add(cand, entry.name)
+            except OSError:
+                pass
+        elif uname_safe:
+            _add(rel_base / uname_safe / prof_dir_safe, uname_safe)
+
+        # 2) Legacy layout: <RELEASE_OUT_DIR>/<profile_safe>/
+        _add(rel_base / p["profile_safe"], "")
+        return roots
+
+    def list_archives(self, profile_filter: Optional[str] = None, user: Optional[Dict[str, Any]] = None, host_ip: str = "") -> List[Dict[str, Any]]:
         profiles = self.list_profiles(user=user)
+        shares = self.get_samba_shares()
         seen_roots = set()
         items: List[Dict[str, Any]] = []
 
@@ -2918,92 +3049,106 @@ done
             psafe = p["profile_safe"]
             if profile_filter and profile_filter not in (psafe, p["id"]):
                 continue
-            rel_root = Path(p["RELEASE_OUT_DIR"]) / psafe
-            root_key = str(rel_root.resolve()) if rel_root.exists() else str(rel_root)
-            if root_key in seen_roots:
-                continue
-            seen_roots.add(root_key)
-            if not rel_root.is_dir():
-                continue
-
-            latest_target = ""
-            latest_link = rel_root / "latest"
-            if latest_link.is_symlink():
-                try:
-                    latest_target = os.readlink(str(latest_link))
-                except Exception:
-                    latest_target = ""
-
-            for sub in sorted(rel_root.iterdir(), key=lambda x: x.name, reverse=True):
-                if not sub.is_dir() or sub.is_symlink():
+            for rel_root, op_name in self._iter_profile_archive_roots(p, user=user):
+                root_key = str(rel_root.resolve()) if rel_root.exists() else str(rel_root)
+                if root_key in seen_roots:
                     continue
-                is_backup = sub.name.startswith("pre_backup_")
-                meta = self._parse_env_file(sub / "release_meta.env")
-                binfo = self._parse_env_file(sub / "buildinfo_entry.txt")
-                sha_map: Dict[str, str] = {}
-                sha_file = sub / "SHA256SUMS"
-                if sha_file.is_file():
-                    for ln in sha_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                        parts = ln.strip().split(None, 1)
-                        if len(parts) == 2:
-                            sha_map[parts[1].lstrip("*")] = parts[0]
+                seen_roots.add(root_key)
 
-                files: List[Dict[str, Any]] = []
-                total_bytes = 0
-                for f in sorted(sub.iterdir(), key=lambda x: x.name):
-                    if not f.is_file():
+                latest_target = ""
+                latest_link = rel_root / "latest"
+                if latest_link.is_symlink():
+                    try:
+                        latest_target = os.readlink(str(latest_link))
+                    except Exception:
+                        latest_target = ""
+
+                for sub in sorted(rel_root.iterdir(), key=lambda x: x.name, reverse=True):
+                    if not sub.is_dir() or sub.is_symlink():
                         continue
-                    try:
-                        st = f.stat()
-                        total_bytes += st.st_size
-                        files.append({
-                            "name": f.name,
-                            "size_bytes": st.st_size,
-                            "mtime": datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds"),
-                            "sha256": sha_map.get(f.name, ""),
-                        })
-                    except Exception:
-                        continue
+                    is_backup = sub.name.startswith("pre_backup_")
+                    meta = self._parse_env_file(sub / "release_meta.env")
+                    binfo = self._parse_env_file(sub / "buildinfo_entry.txt")
+                    sha_map: Dict[str, str] = {}
+                    sha_file = sub / "SHA256SUMS"
+                    if sha_file.is_file():
+                        for ln in sha_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                            parts = ln.strip().split(None, 1)
+                            if len(parts) == 2:
+                                sha_map[parts[1].lstrip("*")] = parts[0]
 
-                # Compute unified chronological sort key (newest first across releases & pre_backup_*)
-                sort_ts = 0.0
-                m_ts = re.search(r"(\d{8}_\d{6})", sub.name)
-                if m_ts:
-                    try:
-                        sort_ts = datetime.strptime(m_ts.group(1), "%Y%m%d_%H%M%S").timestamp()
-                    except Exception:
-                        sort_ts = 0.0
-                if sort_ts <= 0.0:
-                    try:
-                        sort_ts = sub.stat().st_mtime
-                    except Exception:
-                        sort_ts = 0.0
-                display_time = datetime.fromtimestamp(sort_ts).strftime("%Y-%m-%d %H:%M:%S") if sort_ts > 0 else ""
+                    files: List[Dict[str, Any]] = []
+                    total_bytes = 0
+                    for f in sorted(sub.iterdir(), key=lambda x: x.name):
+                        if not f.is_file():
+                            continue
+                        try:
+                            st = f.stat()
+                            total_bytes += st.st_size
+                            files.append({
+                                "name": f.name,
+                                "size_bytes": st.st_size,
+                                "mtime": datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds"),
+                                "sha256": sha_map.get(f.name, ""),
+                            })
+                        except Exception:
+                            continue
 
-                items.append({
-                    "profile_id": p["id"],
-                    "profile_name": p["PROFILE_NAME"],
-                    "profile_safe": psafe,
-                    "profile_owner": p.get("owner", ""),
-                    "profile_visibility": p.get("visibility", "public"),
-                    "can_delete": bool(can_edit_profile(p, user)) if user else False,
-                    "release": sub.name,
-                    "dir_path": str(sub),
-                    "is_latest": (sub.name == latest_target),
-                    "is_backup": is_backup,
-                    "commit_message": binfo.get("COMMIT_MESSAGE", ""),
-                    "build_timestamp": binfo.get("BUILD_TIMESTAMP", ""),
-                    "display_time": display_time,
-                    "sort_ts": sort_ts,
-                    "kernel_version": meta.get("KERNEL_VERSION") or binfo.get("KERNEL_VERSION", ""),
-                    "kernel_branch": meta.get("KERNEL_BRANCH", ""),
-                    "kernel_commit": meta.get("KERNEL_COMMIT", ""),
-                    "repo_branch": meta.get("REPO_BRANCH", ""),
-                    "repo_commit": meta.get("REPO_COMMIT", ""),
-                    "board_host": meta.get("BOARD_HOST", ""),
-                    "total_bytes": total_bytes,
-                    "files": files,
-                })
+                    # Compute unified chronological sort key (newest first across releases & pre_backup_*)
+                    sort_ts = 0.0
+                    m_ts = re.search(r"(\d{8}_\d{6})", sub.name)
+                    if m_ts:
+                        try:
+                            sort_ts = datetime.strptime(m_ts.group(1), "%Y%m%d_%H%M%S").timestamp()
+                        except Exception:
+                            sort_ts = 0.0
+                    if sort_ts <= 0.0:
+                        try:
+                            sort_ts = sub.stat().st_mtime
+                        except Exception:
+                            sort_ts = 0.0
+                    display_time = datetime.fromtimestamp(sort_ts).strftime("%Y-%m-%d %H:%M:%S") if sort_ts > 0 else ""
+
+                    eff_op = op_name or meta.get("BUILD_OPERATOR", "")
+                    uname = str((user or {}).get("username") or "")
+                    is_admin = bool(user and user.get("role") == "admin")
+                    can_del = bool(
+                        is_admin
+                        or (op_name and uname and op_name == re.sub(r"[^A-Za-z0-9._-]", "_", uname).strip("_"))
+                        or (not op_name and user and can_edit_profile(p, user))
+                    )
+                    is_latest = (sub.name == latest_target)
+                    smb_path = self.resolve_windows_unc_path(str(sub), host_ip=host_ip, shares=shares)
+                    latest_smb_path = self.resolve_windows_unc_path(str(rel_root / "latest"), host_ip=host_ip, shares=shares) if is_latest else ""
+
+                    items.append({
+                        "profile_id": p["id"],
+                        "profile_name": p["PROFILE_NAME"],
+                        "profile_safe": psafe,
+                        "profile_owner": p.get("owner", ""),
+                        "profile_visibility": p.get("visibility", "public"),
+                        "operator": op_name,
+                        "build_operator": eff_op,
+                        "can_delete": can_del,
+                        "release": sub.name,
+                        "dir_path": str(sub),
+                        "smb_path": smb_path,
+                        "latest_smb_path": latest_smb_path,
+                        "is_latest": is_latest,
+                        "is_backup": is_backup,
+                        "commit_message": binfo.get("COMMIT_MESSAGE", ""),
+                        "build_timestamp": binfo.get("BUILD_TIMESTAMP", ""),
+                        "display_time": display_time,
+                        "sort_ts": sort_ts,
+                        "kernel_version": meta.get("KERNEL_VERSION") or binfo.get("KERNEL_VERSION", ""),
+                        "kernel_branch": meta.get("KERNEL_BRANCH", ""),
+                        "kernel_commit": meta.get("KERNEL_COMMIT", ""),
+                        "repo_branch": meta.get("REPO_BRANCH", ""),
+                        "repo_commit": meta.get("REPO_COMMIT", ""),
+                        "board_host": meta.get("BOARD_HOST", ""),
+                        "total_bytes": total_bytes,
+                        "files": files,
+                    })
 
         items.sort(key=lambda x: (x.get("sort_ts", 0.0), x["release"]), reverse=True)
         return items
@@ -3089,27 +3234,34 @@ done
             "disks": disks_list,
         }
 
-    def resolve_archive_file(self, profile_safe: str, release: str, filename: str, user: Optional[Dict[str, Any]] = None) -> Path:
+    def resolve_archive_file(self, profile_safe: str, release: str, filename: str, user: Optional[Dict[str, Any]] = None, operator: str = "") -> Path:
         for seg in (profile_safe, release, filename):
             if not seg or "/" in seg or "\\" in seg or ".." in seg:
                 raise ValueError("非法的归档文件路径参数")
+        if operator and ("/" in operator or "\\" in operator or ".." in operator):
+            raise ValueError("非法的归档操作人参数")
         for p in self.list_profiles(user=user):
             if p.get("parse_error"):
                 continue
             if p["profile_safe"] != profile_safe and p["id"] != profile_safe:
                 continue
-            base_dir = (Path(p["RELEASE_OUT_DIR"]) / p["profile_safe"]).resolve()
-            candidate = (base_dir / release / filename).resolve()
-            if not str(candidate).startswith(str(base_dir) + os.sep):
-                raise ValueError("路径越界访问被拒绝")
-            if candidate.is_file():
-                return candidate
+            for root_p, op_name in self._iter_profile_archive_roots(p, user=user):
+                if operator and op_name != operator:
+                    continue
+                base_dir = root_p.resolve()
+                candidate = (base_dir / release / filename).resolve()
+                if not str(candidate).startswith(str(base_dir) + os.sep):
+                    raise ValueError("路径越界访问被拒绝")
+                if candidate.is_file():
+                    return candidate
         raise FileNotFoundError("指定的归档文件不存在")
 
-    def delete_archive(self, profile_safe: str, release: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    def delete_archive(self, profile_safe: str, release: str, user: Dict[str, Any], operator: str = "") -> Dict[str, Any]:
         for seg in (profile_safe, release):
             if not seg or "/" in seg or "\\" in seg or ".." in seg:
                 raise ValueError("非法的归档参数")
+        if operator and ("/" in operator or "\\" in operator or ".." in operator):
+            raise ValueError("非法的归档操作人参数")
         target_prof = None
         for p in self.list_profiles(user=user):
             if p.get("parse_error"):
@@ -3119,13 +3271,27 @@ done
                 break
         if not target_prof:
             raise FileNotFoundError("未找到对应的 Profile 或无权访问")
-        if not can_edit_profile(target_prof, user):
-            raise PermissionError("无权删除该 Profile 的发布归档（仅创建者或管理员可删除）")
 
-        base_dir = (Path(target_prof["RELEASE_OUT_DIR"]) / target_prof["profile_safe"]).resolve()
-        arch_dir = (base_dir / release).resolve()
-        if not str(arch_dir).startswith(str(base_dir) + os.sep) or not arch_dir.is_dir() or arch_dir.is_symlink():
+        base_dir = None
+        matched_op = ""
+        for root_p, op_name in self._iter_profile_archive_roots(target_prof, user=user):
+            if operator and op_name != operator:
+                continue
+            cand_dir = (root_p.resolve() / release).resolve()
+            if str(cand_dir).startswith(str(root_p.resolve()) + os.sep) and cand_dir.is_dir() and not cand_dir.is_symlink():
+                base_dir = root_p.resolve()
+                matched_op = op_name
+                break
+        if base_dir is None:
             raise FileNotFoundError("指定的归档目录不存在或路径非法")
+
+        uname_safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(user.get("username") or "")).strip("_")
+        is_admin = user.get("role") == "admin"
+        allowed = bool(is_admin or (matched_op and matched_op == uname_safe) or (not matched_op and can_edit_profile(target_prof, user)))
+        if not allowed:
+            raise PermissionError("无权删除该发布归档（仅归档所属用户或管理员可删除）")
+
+        arch_dir = (base_dir / release).resolve()
 
         freed = 0
         for root_p, _, fnames in os.walk(str(arch_dir)):

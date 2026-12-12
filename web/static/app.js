@@ -3278,12 +3278,32 @@
         wrap.innerHTML = '<div class="card"><div class="card-body muted">当前未发现发布归档记录。</div></div>';
         return;
       }
-      wrap.innerHTML = items.map((a) => `
+      wrap.innerHTML = items.map((a) => {
+        const opParam = a.operator ? `&operator=${encodeURIComponent(a.operator)}` : '';
+        const winPath = a.smb_path || '';
+        const latestWinPath = a.latest_smb_path || '';
+        const pathBarHtml = winPath
+          ? `<div class="archive-path-bar">
+               <div class="archive-path-text" title="可直接复制到 Windows 文件管理器地址栏">${escHtml(winPath)}</div>
+               <div class="header-actions">
+                 <button type="button" class="btn btn-primary btn-xs" onclick="window._copyText('${escJsAttr(winPath)}','已复制 Windows 路径，可直接粘贴到文件管理器')">复制 Windows 路径</button>
+                 ${latestWinPath ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window._copyText('${escJsAttr(latestWinPath)}','已复制 latest 路径')">复制 latest</button>` : ''}
+                 <button type="button" class="btn btn-ghost btn-xs" onclick="window._copyText('${escJsAttr(a.dir_path)}','已复制 Linux 路径')">Linux 路径</button>
+               </div>
+             </div>`
+          : `<div class="archive-path-bar">
+               <div class="archive-path-text muted">${escHtml(a.dir_path)} <span class="small">（不在 Samba 共享目录内，可在 Profile 中将归档目录设为共享路径）</span></div>
+               <div class="header-actions">
+                 <button type="button" class="btn btn-secondary btn-xs" onclick="window._copyText('${escJsAttr(a.dir_path)}','已复制 Linux 路径')">复制 Linux 路径</button>
+               </div>
+             </div>`;
+        return `
         <div class="archive-card">
           <div class="archive-head">
             <div>
               <div class="job-title-row">
-                <strong>${escHtml(a.profile_name)}${a.profile_owner ? ` <span class="small muted">(${escHtml(a.profile_owner)})</span>` : ''} / <span class="mono">${escHtml(a.release)}</span></strong>
+                <strong>${escHtml(a.profile_name)} / <span class="mono">${escHtml(a.release)}</span></strong>
+                ${a.build_operator ? `<span class="badge badge-neutral">用户: ${escHtml(a.build_operator)}</span>` : ''}
                 ${a.profile_visibility === 'private' ? '<span class="badge badge-private">私有</span>' : ''}
                 ${a.is_latest ? '<span class="badge badge-success">LATEST</span>' : ''}
                 ${a.is_backup ? '<span class="badge badge-warn">覆盖前备份</span>' : '<span class="badge badge-info">正式发布</span>'}
@@ -3298,13 +3318,13 @@
             </div>
             <div class="inline-action" style="gap:8px">
               <span class="small mono muted">总计 ${formatBytes(a.total_bytes)}</span>
-              ${a.can_delete ? `<button type="button" class="btn btn-danger btn-xs" onclick="window._deleteArchive('${escJsAttr(a.profile_safe)}','${escJsAttr(a.release)}','${escJsAttr(formatBytes(a.total_bytes))}')">删除归档</button>` : ''}
+              ${a.can_delete ? `<button type="button" class="btn btn-danger btn-xs" onclick="window._deleteArchive('${escJsAttr(a.profile_safe)}','${escJsAttr(a.release)}','${escJsAttr(formatBytes(a.total_bytes))}','${escJsAttr(a.operator || '')}')">删除归档</button>` : ''}
             </div>
           </div>
+          ${pathBarHtml}
           <div class="archive-files">
             ${(a.files || []).map((f) => {
-              const dlUrl = `/api/archives/download?profile=${encodeURIComponent(a.profile_safe)}&release=${encodeURIComponent(a.release)}&file=${encodeURIComponent(f.name)}`;
-              const fullUrl = `${window.location.origin}${dlUrl}`;
+              const dlUrl = `/api/archives/download?profile=${encodeURIComponent(a.profile_safe)}&release=${encodeURIComponent(a.release)}&file=${encodeURIComponent(f.name)}${opParam}`;
               return `
                 <div class="archive-file-row">
                   <div>
@@ -3319,7 +3339,8 @@
                 </div>`;
             }).join('')}
           </div>
-        </div>`).join('');
+        </div>`;
+      }).join('');
     } catch (err) {
       showToast(err.message, 'err');
     }
@@ -3332,10 +3353,12 @@
     loadArchives();
   };
 
-  window._deleteArchive = async (profileSafe, release, sizeStr) => {
-    if (!confirm(`确定要永久删除归档 "${profileSafe} / ${release}"（约 ${sizeStr}）吗？此操作不可恢复。`)) return;
+  window._deleteArchive = async (profileSafe, release, sizeStr, operator = '') => {
+    const label = operator ? `${operator} / ${profileSafe} / ${release}` : `${profileSafe} / ${release}`;
+    if (!confirm(`确定要永久删除归档 "${label}"（约 ${sizeStr}）吗？此操作不可恢复。`)) return;
     try {
-      const res = await api(`/api/archives?profile=${encodeURIComponent(profileSafe)}&release=${encodeURIComponent(release)}`, { method: 'DELETE' });
+      const opParam = operator ? `&operator=${encodeURIComponent(operator)}` : '';
+      const res = await api(`/api/archives?profile=${encodeURIComponent(profileSafe)}&release=${encodeURIComponent(release)}${opParam}`, { method: 'DELETE' });
       showToast(`已删除归档 ${release}，释放空间 ${formatBytes(res.freed_bytes || 0)}`);
       await loadArchives();
     } catch (err) {
@@ -3345,11 +3368,29 @@
 
   window._copyText = async (txt, msg) => {
     try {
-      await navigator.clipboard.writeText(txt);
-      showToast(msg || '已复制');
-    } catch (_) {
-      showToast('浏览器不支持剪贴板直写，请手动复制', 'err');
-    }
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(txt);
+        showToast(msg || '已复制');
+        return;
+      }
+    } catch (_) {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = txt;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      ta.style.top = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      if (ok) {
+        showToast(msg || '已复制');
+        return;
+      }
+    } catch (_) {}
+    showToast('复制失败，请直接选中路径按 Ctrl+C', 'err');
   };
 
   $('arch-profile-filter').addEventListener('change', loadArchives);

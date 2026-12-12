@@ -446,17 +446,20 @@ class RequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/archives":
                 pf = qs.get("profile", [None])[0]
-                items = self.ctx.inspector.list_archives(pf, user=user)
+                req_host = (self.headers.get("Host") or "").split(":")[0].strip()
+                items = self.ctx.inspector.list_archives(pf, user=user, host_ip=req_host)
                 summary = self.ctx.inspector.summarize_archives(items)
-                self._send_json(200, {"archives": items, "summary": summary})
+                shares = self.ctx.inspector.get_samba_shares()
+                self._send_json(200, {"archives": items, "summary": summary, "smb_shares": shares})
                 return
 
             if path == "/api/archives/download":
                 pf = qs.get("profile", [""])[0]
                 rel = qs.get("release", [""])[0]
                 fname = qs.get("file", [""])[0]
-                fpath = self.ctx.inspector.resolve_archive_file(pf, rel, fname, user=user)
-                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "archive.download", {"profile": pf, "release": rel, "file": fname})
+                op = qs.get("operator", [""])[0]
+                fpath = self.ctx.inspector.resolve_archive_file(pf, rel, fname, user=user, operator=op)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "archive.download", {"profile": pf, "operator": op, "release": rel, "file": fname})
                 self._serve_file_range(fpath)
                 return
 
@@ -910,8 +913,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                 qs = urllib.parse.parse_qs(parsed.query)
                 pf = qs.get("profile", [""])[0]
                 rel = qs.get("release", [""])[0]
-                res = self.ctx.inspector.delete_archive(pf, rel, user=user)
-                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "archive.delete", {"profile": pf, "release": rel, "freed_bytes": res.get("freed_bytes", 0)})
+                op = qs.get("operator", [""])[0]
+                res = self.ctx.inspector.delete_archive(pf, rel, user=user, operator=op)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "archive.delete", {"profile": pf, "operator": op, "release": rel, "freed_bytes": res.get("freed_bytes", 0)})
                 self._send_json(200, res)
                 return
 

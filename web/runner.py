@@ -734,6 +734,7 @@ class JobManager:
         env["TERM"] = "xterm-256color"
         env["GIT_PAGER"] = "cat"
         env["PAGER"] = "cat"
+        env["ROOTFS_KIT_OPERATOR"] = str(user.get("username") or "")
         if prof.get("SDK_USER"):
             env["ROOTFS_KIT_DEFAULT_SDK_USER"] = str(prof["SDK_USER"])
         if askpass_path:
@@ -924,6 +925,7 @@ class JobManager:
         env["TERM"] = "xterm-256color"
         env["GIT_PAGER"] = "cat"
         env["PAGER"] = "cat"
+        env["ROOTFS_KIT_OPERATOR"] = str(user.get("username") or "")
         if prof.get("SDK_USER"):
             env["ROOTFS_KIT_DEFAULT_SDK_USER"] = str(prof["SDK_USER"])
         if askpass_path:

@@ -40,6 +40,7 @@ AUTO_COMMIT=0
 AUTO_PUSH=0
 GIT_AUTHOR_NAME_OVERRIDE=""
 GIT_AUTHOR_EMAIL_OVERRIDE=""
+CLI_OPERATOR=""
 COMMIT_MSG=""
 MSG_FILE=""
 KERNEL_VERSION_OVERRIDE=""
@@ -213,6 +214,11 @@ while [[ $# -gt 0 ]]; do
         --git-author-email)
             [[ $# -lt 2 ]] && { echo "错误: --git-author-email 需要参数" >&2; exit 1; }
             GIT_AUTHOR_EMAIL_OVERRIDE="$2"
+            shift 2
+            ;;
+        --operator)
+            [[ $# -lt 2 ]] && { echo "错误: --operator 需要参数" >&2; exit 1; }
+            CLI_OPERATOR="$2"
             shift 2
             ;;
         -m|--msg)
@@ -626,8 +632,8 @@ preflight_git_repo() {
 }
 
 check_archive_hints() {
-    local profile_safe="${1:-$PROFILE_SAFE}"
-    local rel_base="${RELEASE_OUT_DIR}/${profile_safe}"
+    local sub_rel="${1:-$ARCHIVE_SUBPATH}"
+    local rel_base="${RELEASE_OUT_DIR}/${sub_rel}"
     local probe_dir="$RELEASE_OUT_DIR"
     while [[ ! -d "$probe_dir" && "$probe_dir" != "/" ]]; do
         probe_dir="$(dirname "$probe_dir")"
@@ -921,6 +927,14 @@ if [[ -z "${COMMIT_MSG//[$' \t\r\n']/}" ]]; then
 fi
 
 PROFILE_SAFE="$(printf '%s' "${PROFILE_ARCHIVE_KEY:-$PROFILE_NAME}" | tr -c 'A-Za-z0-9._-' '_')"
+PROFILE_DIR_SAFE="$(printf '%s' "$PROFILE_NAME" | tr -c 'A-Za-z0-9._-' '_')"
+BUILD_OPERATOR="${CLI_OPERATOR:-${ROOTFS_KIT_OPERATOR:-}}"
+OPERATOR_SAFE="$(printf '%s' "$BUILD_OPERATOR" | tr -c 'A-Za-z0-9._-' '_' | sed 's/^_*//;s/_*$//')"
+if [[ -n "$OPERATOR_SAFE" ]]; then
+    ARCHIVE_SUBPATH="${OPERATOR_SAFE}/${PROFILE_DIR_SAFE}"
+else
+    ARCHIVE_SUBPATH="${PROFILE_SAFE}"
+fi
 RUN_STAMP="$(date '+%Y%m%d_%H%M%S')"
 mkdir -p "$WORK_BASE" 2>/dev/null || true
 WORK_RUN="$(mktemp -d "${WORK_BASE%/}/run.${PROFILE_SAFE}.$$.XXXXXX" 2>/dev/null || mktemp -d "/tmp/rk_run.$$.XXXXXX")"
@@ -1355,7 +1369,8 @@ sync_ko_modules() {
 }
 
 backup_existing_artifacts() {
-    local bdir="${RELEASE_OUT_DIR}/${PROFILE_SAFE}/pre_backup_${RUN_STAMP}"
+    local profile_rel_dir="${RELEASE_OUT_DIR}/${ARCHIVE_SUBPATH}"
+    local bdir="${profile_rel_dir}/pre_backup_${RUN_STAMP}"
     local copied=0
     local update_path=""
     [[ -n "$SDK_DIR" ]] && update_path="${SDK_UPDATE_IMG_PATH:-${SDK_DIR}/rockdev/update.img}"
@@ -1375,7 +1390,8 @@ backup_existing_artifacts() {
     if [[ $copied -eq 1 ]]; then
         local sdk_grp_bak
         sdk_grp_bak="$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")"
-        chown "${SDK_USER}:${sdk_grp_bak}" "$RELEASE_OUT_DIR" "${RELEASE_OUT_DIR}/${PROFILE_SAFE}" 2>/dev/null || true
+        chown "${SDK_USER}:${sdk_grp_bak}" "$RELEASE_OUT_DIR" "$profile_rel_dir" 2>/dev/null || true
+        [[ -n "$OPERATOR_SAFE" ]] && chown "${SDK_USER}:${sdk_grp_bak}" "${RELEASE_OUT_DIR}/${OPERATOR_SAFE}" 2>/dev/null || true
         chown -R "${SDK_USER}:${sdk_grp_bak}" "$bdir" 2>/dev/null || true
         echo "现网镜像已安全备份至: $bdir"
     fi
@@ -1399,7 +1415,7 @@ archive_release_artifacts() {
     fi
 
     rk_update_lock_stage "archive"
-    local profile_rel_dir="${RELEASE_OUT_DIR}/${PROFILE_SAFE}"
+    local profile_rel_dir="${RELEASE_OUT_DIR}/${ARCHIVE_SUBPATH}"
     local arch_dir="${profile_rel_dir}/${RUN_STAMP}"
     mkdir -p "$arch_dir"
 
@@ -1440,6 +1456,7 @@ archive_release_artifacts() {
 
     {
         printf 'PROFILE_NAME="%s"\n' "$PROFILE_NAME"
+        printf 'BUILD_OPERATOR="%s"\n' "$OPERATOR_SAFE"
         printf 'CHIP_FAMILY="%s"\n' "$CHIP_FAMILY"
         printf 'RUN_STAMP="%s"\n' "$RUN_STAMP"
         printf 'SDK_DIR="%s"\n' "$SDK_DIR"
@@ -1462,14 +1479,15 @@ archive_release_artifacts() {
     local sdk_grp
     sdk_grp="$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")"
     chown "${SDK_USER}:${sdk_grp}" "$RELEASE_OUT_DIR" "$profile_rel_dir" 2>/dev/null || true
+    [[ -n "$OPERATOR_SAFE" ]] && chown "${SDK_USER}:${sdk_grp}" "${RELEASE_OUT_DIR}/${OPERATOR_SAFE}" 2>/dev/null || true
     chown -R "${SDK_USER}:${sdk_grp}" "$arch_dir" 2>/dev/null || true
     chown -h "${SDK_USER}:${sdk_grp}" "${profile_rel_dir}/latest" 2>/dev/null || true
     LAST_ARCH_DIR="$arch_dir"
     ui_ok "已完成发布归档: ${arch_dir} (最新指针: ${profile_rel_dir}/latest)"
     if [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then
-        python3 -c 'import json,sys; print("\n@@RK_EVENT@@" + json.dumps({"type":"archive","dir":sys.argv[1],"profile":sys.argv[2],"stamp":sys.argv[3]}, ensure_ascii=False), flush=True)' "$arch_dir" "$PROFILE_SAFE" "$RUN_STAMP"
+        python3 -c 'import json,sys; print("\n@@RK_EVENT@@" + json.dumps({"type":"archive","dir":sys.argv[1],"profile":sys.argv[2],"stamp":sys.argv[3],"operator":sys.argv[4]}, ensure_ascii=False), flush=True)' "$arch_dir" "$PROFILE_SAFE" "$RUN_STAMP" "$OPERATOR_SAFE"
     fi
-    check_archive_hints "$PROFILE_SAFE"
+    check_archive_hints "$ARCHIVE_SUBPATH"
 }
 
 # Step 0: Optional pre-overwrite backup and SDK pre-build hook
