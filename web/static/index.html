@@ -187,31 +187,51 @@
                 <div id="wiz-repo-ref-warn" class="alert alert-warn mt-8 hidden"></div>
                 <div id="wiz-repo-lock-warn" class="alert alert-danger mt-8 hidden"></div>
 
-                <!-- Git 分支状态与一键切换 -->
+                <!-- Git 分支状态、拉取与新建切换 -->
                 <div class="grid-2 mt-12">
                   <div class="subcard" id="wiz-kernel-branch-box">
                     <div class="subcard-title">
                       <span>SDK Kernel 分支</span>
-                      <span id="wiz-kernel-dirty" class="badge hidden"></span>
+                      <div class="inline-action" style="gap:4px">
+                        <span id="wiz-kernel-dirty" class="badge hidden"></span>
+                        <button type="button" id="btn-fetch-kernel" class="btn btn-ghost btn-xs">拉取远端</button>
+                        <button type="button" id="btn-new-branch-kernel" class="btn btn-ghost btn-xs">+ 新分支</button>
+                      </div>
                     </div>
                     <div id="wiz-kernel-cur" class="mono small mt-4">未加载</div>
                     <div class="inline-action mt-8">
                       <select id="wiz-kernel-select" class="flex-1"></select>
-                      <button id="btn-checkout-kernel" class="btn btn-secondary btn-sm">切换分支</button>
+                      <button type="button" id="btn-checkout-kernel" class="btn btn-secondary btn-sm">切换分支</button>
                     </div>
                   </div>
 
                   <div class="subcard" id="wiz-repo-branch-box">
                     <div class="subcard-title">
                       <span>ROOTFS 数据仓分支</span>
-                      <span id="wiz-repo-dirty" class="badge hidden"></span>
+                      <div class="inline-action" style="gap:4px">
+                        <span id="wiz-repo-dirty" class="badge hidden"></span>
+                        <button type="button" id="btn-fetch-repo" class="btn btn-ghost btn-xs">拉取远端</button>
+                        <button type="button" id="btn-new-branch-repo" class="btn btn-ghost btn-xs">+ 新分支</button>
+                      </div>
                     </div>
                     <div id="wiz-repo-cur" class="mono small mt-4">未配置</div>
                     <div class="inline-action mt-8">
                       <select id="wiz-repo-select" class="flex-1"></select>
-                      <button id="btn-checkout-repo" class="btn btn-secondary btn-sm">切换分支</button>
+                      <button type="button" id="btn-checkout-repo" class="btn btn-secondary btn-sm">切换分支</button>
                     </div>
                   </div>
+                </div>
+
+                <!-- 底座配置 (base.conf) 信息条 -->
+                <div id="wiz-base-info-bar" class="subcard mt-12 hidden">
+                  <div class="subcard-title">
+                    <span>根文件系统底座 (base.conf)</span>
+                    <div class="inline-action" style="gap:6px">
+                      <span id="wiz-base-status" class="badge badge-neutral">-</span>
+                      <button type="button" id="btn-edit-base-conf" class="btn btn-secondary btn-xs hidden">更换底座</button>
+                    </div>
+                  </div>
+                  <div id="wiz-base-detail" class="small mono muted mt-4"></div>
                 </div>
               </div>
             </div>
@@ -266,7 +286,16 @@
 
                 <div id="wiz-panel-from-git" class="mode-panel mt-12 hidden">
                   <div class="alert alert-info">
-                    将直接依据数据仓当前 Git 分支的 <code>base.conf + overlay/ + meta/</code> 离线重建完整根文件系统并打包，无需连接开发板。
+                    不连开发板，依据数据仓 <code>base.conf + overlay/ + meta/</code> 离线无损重建根文件系统；可选定任意历史提交回溯打包（不改动当前工作区）。
+                  </div>
+                  <div class="inline-action mt-8">
+                    <label class="field flex-1">
+                      <span>目标还原版本（默认当前分支 HEAD，可选任意历史提交回溯）</span>
+                      <select id="wiz-git-ref">
+                        <option value="">当前分支最新提交 (HEAD)</option>
+                      </select>
+                    </label>
+                    <button type="button" id="btn-view-commit-diff" class="btn btn-secondary btn-sm" style="margin-top:20px">查看该版本变更</button>
                   </div>
                 </div>
               </div>
@@ -544,6 +573,12 @@
               <!-- 归档完成提示条 -->
               <div id="jd-archive-banner" class="alert alert-success hidden"></div>
 
+              <!-- 差异提取变动摘要 -->
+              <details id="jd-diff-box" class="advanced-box hidden">
+                <summary id="jd-diff-summary">差异提取摘要</summary>
+                <div id="jd-diff-list" class="mt-8 small mono" style="max-height:180px;overflow-y:auto"></div>
+              </details>
+
               <!-- 终端控制栏 -->
               <div class="term-toolbar">
                 <input type="text" id="term-filter" class="term-filter" placeholder="过滤终端日志关键字..." />
@@ -682,6 +717,89 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- 新建 Git 分支模态框 -->
+  <div id="git-branch-modal" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width:480px">
+      <div class="modal-header">
+        <div>
+          <span class="badge badge-info">Git 分支管理</span>
+          <h3 id="gb-title" class="mt-4">新建分支</h3>
+        </div>
+        <button type="button" id="gb-close" class="btn btn-ghost btn-sm">取消</button>
+      </div>
+      <form id="gb-form" class="modal-body form-stack">
+        <label class="field">
+          <span>起点分支 / 引用（基于此创建新分支）</span>
+          <select id="gb-base-ref"></select>
+        </label>
+        <label class="field">
+          <span>新分支名称 *</span>
+          <input type="text" id="gb-new-name" required placeholder="例如 client-a/v1.0 或 feature-wifi" />
+        </label>
+        <div id="gb-error" class="alert alert-danger hidden"></div>
+        <div class="inline-action" style="justify-content:flex-end">
+          <button type="button" id="gb-cancel" class="btn btn-ghost">取消</button>
+          <button type="submit" class="btn btn-primary">创建并切换到新分支</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 更换 base.conf 底座模态框 -->
+  <div id="base-conf-modal" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width:600px">
+      <div class="modal-header">
+        <div>
+          <span class="badge badge-info">底座配置</span>
+          <h3 class="mt-4">更换根文件系统底座 (base.conf)</h3>
+        </div>
+        <button type="button" id="bc-close" class="btn btn-ghost btn-sm">取消</button>
+      </div>
+      <form id="bc-form" class="modal-body form-stack">
+        <p class="small muted">支持填相对数据仓路径（如 <code>base/xxx.img</code>）或宿主机绝对路径；保存前会自动备份原 <code>base.conf</code>。</p>
+        <label class="field">
+          <span>底座镜像路径 * (BASE_IMAGE)</span>
+          <div class="path-input-group">
+            <input type="text" id="bc-image" required placeholder="选择 .img / .ext4 / .7z / .zst 底座文件" />
+            <button type="button" class="btn btn-secondary btn-sm btn-fs-pick" data-target="bc-image" data-mode="file" data-title="选择根文件系统底座镜像文件">浏览...</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>底座说明标签 (BASE_LABEL，可选)</span>
+          <input type="text" id="bc-label" placeholder="例如 Ubuntu 20.04.6 LTS v05" />
+        </label>
+        <label class="field">
+          <span>期望 SHA-256 校验值 (BASE_SHA256，可选，留空不强校验)</span>
+          <input type="text" id="bc-sha256" class="mono" placeholder="可留空" />
+        </label>
+        <div id="bc-error" class="alert alert-danger hidden"></div>
+        <div class="inline-action" style="justify-content:flex-end">
+          <button type="button" id="bc-cancel" class="btn btn-ghost">取消</button>
+          <button type="submit" class="btn btn-primary">保存 base.conf</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 查看历史提交差异模态框 -->
+  <div id="commit-diff-modal" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width:720px">
+      <div class="modal-header">
+        <div>
+          <span class="badge badge-info">Git 历史版本差异</span>
+          <h3 id="cd-title" class="mt-4">-</h3>
+        </div>
+        <button type="button" id="cd-close" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+      <div class="modal-body form-stack">
+        <div id="cd-meta" class="small muted mono"></div>
+        <pre id="cd-msg" class="subcard small" style="white-space:pre-wrap"></pre>
+        <div id="cd-stat" class="small"></div>
+        <div id="cd-files" class="terminal terminal-compact" style="max-height:320px"></div>
+      </div>
+    </div>
   </div>
 
   <!-- 服务器路径/文件浏览选择器模态框 -->

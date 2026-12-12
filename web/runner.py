@@ -86,6 +86,7 @@ class Job:
         self.exit_code: Optional[int] = None
         self.pending_prompt: Optional[Dict[str, Any]] = None
         self.archive_info: Optional[Dict[str, Any]] = None
+        self.diff_summary: Optional[Dict[str, Any]] = None
         self.cancel_requested = False
 
         self._lock = threading.Lock()
@@ -121,6 +122,7 @@ class Job:
                 "exit_code": self.exit_code,
                 "pending_prompt": self.pending_prompt,
                 "archive_info": self.archive_info,
+                "diff_summary": self.diff_summary,
                 "has_log": self.log_path.is_file() or bool(self._log_chunks),
             }
 
@@ -159,6 +161,7 @@ class Job:
                 "exit_code": self.exit_code,
                 "pending_prompt": self.pending_prompt,
                 "archive_info": self.archive_info,
+                "diff_summary": self.diff_summary,
             }
             if self._log_chunks:
                 log_text = "".join(self._log_chunks)
@@ -250,6 +253,17 @@ class Job:
                     "stamp": payload.get("stamp", ""),
                 }
                 self._broadcast_locked({"event": "archive", "data": self.archive_info})
+            elif etype == "diff_summary":
+                self.diff_summary = {
+                    "total": int(payload.get("total", 0)),
+                    "added": int(payload.get("added", 0)),
+                    "modified": int(payload.get("modified", 0)),
+                    "deleted": int(payload.get("deleted", 0)),
+                    "samples": list(payload.get("samples", [])),
+                }
+                self._broadcast_locked({"event": "diff_summary", "data": self.diff_summary})
+            elif etype == "cancelled":
+                self.cancel_requested = True
 
     def send_input(self, value: str, operator: str) -> None:
         with self._lock:
@@ -398,6 +412,7 @@ class JobManager:
                 job.ended_at = rec.get("ended_at", "")
                 job.exit_code = rec.get("exit_code")
                 job.archive_info = rec.get("archive_info")
+                job.diff_summary = rec.get("diff_summary")
                 self._jobs[jid] = job
                 self._history_order.append(jid)
         except Exception:
@@ -471,7 +486,11 @@ class JobManager:
         board_host = str(params.get("board_host") or "").strip()
         board_password = str(params.get("board_password") or "")
         board_img = str(params.get("board_img") or "").strip()
+        git_ref = str(params.get("git_ref") or "").strip()
         output_path = str(params.get("output_path") or "").strip()
+
+        if git_ref and any(c in git_ref for c in (" ", "\n", "\r", ";", "&", "|", "$", "`")):
+            raise ValueError("git_ref 格式非法")
 
         if mode == "board":
             if not board_host:
@@ -605,6 +624,8 @@ class JobManager:
             _add("--board-img", board_img)
         elif mode == "from-git":
             _add("--from-git")
+            if git_ref:
+                _add("--git-ref", git_ref)
 
         if output_path:
             _add("-o", output_path)

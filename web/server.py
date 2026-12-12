@@ -36,7 +36,7 @@ class AppContext:
     def __init__(self, tool_dir: Path, users_file: Path, data_dir: Path) -> None:
         self.tool_dir = tool_dir
         self.static_dir = tool_dir / "web" / "static"
-        self.auth = AuthManager(users_file)
+        self.auth = AuthManager(users_file, sessions_file=data_dir / "sessions.local.json")
         self.audit = AuditLogger(data_dir / "audit.jsonl")
         self.inspector = Inspector(tool_dir)
         self.jobs = JobManager(tool_dir, data_dir, self.inspector)
@@ -362,6 +362,22 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, self.ctx.inspector.preview_ko_rules(pid, kver, user=user))
                 return
 
+            m = re.match(r"^/api/profiles/([^/]+)/git-log$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                kind = qs.get("kind", ["repo"])[0]
+                limit = int(qs.get("limit", ["30"])[0] or "30")
+                self._send_json(200, self.ctx.inspector.get_git_log(pid, kind=kind, limit=limit, user=user))
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/git-commit-diff$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                sha = qs.get("sha", ["HEAD"])[0]
+                kind = qs.get("kind", ["repo"])[0]
+                self._send_json(200, self.ctx.inspector.get_git_commit_diff(pid, sha=sha, kind=kind, user=user))
+                return
+
             if path == "/api/jobs":
                 limit = int(qs.get("limit", ["50"])[0] or "50")
                 self._send_json(200, {"jobs": self.ctx.jobs.list_jobs(limit=limit, user=user)})
@@ -555,6 +571,30 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, res)
                 return
 
+            m = re.match(r"^/api/profiles/([^/]+)/git-fetch$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                kind = str(body.get("kind") or "")
+                g_user = str(body.get("git_user") or (user.get("preferences") or {}).get("git_push_user") or "")
+                g_pass = str(body.get("git_password") or "")
+                res = self.ctx.inspector.git_fetch(pid, kind, user=user, git_user=g_user, git_password=g_pass)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "git.fetch", {"profile": pid, "kind": kind})
+                self._send_json(200, res)
+                return
+
+            m = re.match(r"^/api/profiles/([^/]+)/git-create-branch$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                kind = str(body.get("kind") or "")
+                new_branch = str(body.get("new_branch") or "")
+                base_ref = str(body.get("base_ref") or "")
+                res = self.ctx.inspector.git_create_branch(pid, kind, new_branch, base_ref=base_ref, user=user)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "git.create_branch", {"profile": pid, "kind": kind, "branch": new_branch, "base": base_ref})
+                self._send_json(201, res)
+                return
+
             m = re.match(r"^/api/profiles/([^/]+)/test-board$", path)
             if m:
                 body = self._read_json()
@@ -668,6 +708,21 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "user": updated})
                 return
 
+            m = re.match(r"^/api/profiles/([^/]+)/base-conf$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                res = self.ctx.inspector.update_base_conf(
+                    pid,
+                    base_image=str(body.get("base_image") or ""),
+                    base_label=str(body.get("base_label") or ""),
+                    base_sha256=str(body.get("base_sha256") or ""),
+                    user=user,
+                )
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "base_conf.update", {"profile": pid, "base_image": str(body.get("base_image") or "")})
+                self._send_json(200, res)
+                return
+
             m = re.match(r"^/api/profiles/([^/]+)$", path)
             if m:
                 pid = urllib.parse.unquote(m.group(1))
@@ -709,6 +764,15 @@ class RequestHandler(BaseHTTPRequestHandler):
         try:
             user = self._require_auth()
             if not user:
+                return
+
+            if path == "/api/archives":
+                qs = urllib.parse.parse_qs(parsed.query)
+                pf = qs.get("profile", [""])[0]
+                rel = qs.get("release", [""])[0]
+                res = self.ctx.inspector.delete_archive(pf, rel, user=user)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "archive.delete", {"profile": pf, "release": rel, "freed_bytes": res.get("freed_bytes", 0)})
+                self._send_json(200, res)
                 return
 
             m = re.match(r"^/api/profiles/([^/]+)$", path)

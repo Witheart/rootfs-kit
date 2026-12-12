@@ -53,7 +53,7 @@ scripts/lib_ko.sh
 - **必填 Git 身份与首次登录强制改密**：
   - 管理员创建新用户或为其重置初始密码时，必须同时配置该成员的 `git_name` 和 `git_email`；
   - 新建或重置密码的用户自动标记 `must_change_password = true`，首次登录时后端拦截全部业务接口（返回 `403 PASSWORD_CHANGE_REQUIRED`），网页强制引导用户修改初始密码后才可进入控制台。
-- **会话机制**：登录后下发 `HttpOnly; SameSite=Lax` 随机 256-bit Session Cookie（内存保存，支持主动登出与空闲超时，默认 24 小时）。
+- **会话机制**：登录后下发 `HttpOnly; SameSite=Lax` 随机 256-bit Session Cookie，并持久化到 `web/data.local/sessions.local.json`（`0600` 权限，默认 24 小时空闲超时），重启服务无需重新登录。
 - **角色划分**：
   - `admin`：拥有全部操作权限 + 在线编辑 Profile / `ko_sync.conf` + 团队账号管理 + 查看全部审计日志。
   - `operator`：仪表盘查看、分支切换、发布构建与预检、实时交互决策、中止自己发起的任务、下载发布归档、只读查看 Profile 配置。
@@ -121,15 +121,21 @@ scripts/lib_ko.sh
 | `/api/profiles/<id>/detail` | GET | 已登录 | Profile 完整解析结果、SDK/数据仓 Git 当前分支与 `--local` 作者信息 |
 | `/api/profiles/<id>/branches` | GET | 已登录 | SDK Kernel 与 ROOTFS 仓库分支清单（含 `origin/*` 跟踪/存在标记与脏状态） |
 | `/api/profiles/<id>/checkout` | POST | 已登录 | 安全切换 SDK Kernel 或 ROOTFS 分支（支持 `origin/*`、LFS 自动跳过 smudge） |
+| `/api/profiles/<id>/git-fetch` | POST | 已登录 | 拉取远端 `origin` 最新分支与引用（支持免密或一次性 HTTPS 凭据） |
+| `/api/profiles/<id>/git-create-branch` | POST | 已登录 | 基于指定起点创建并切换到新分支（持有 `sdk`/`repo` 锁） |
+| `/api/profiles/<id>/git-log` | GET | 已登录 | 获取数据仓/内核仓库最近提交历史（用于 `--from-git` 历史版本回溯） |
+| `/api/profiles/<id>/git-commit-diff` | GET | 已登录 | 查看指定提交的文件增删改清单与统计 |
+| `/api/profiles/<id>/base-conf` | PUT | 创建者/admin | 可视化更换数据仓 `base.conf` 底座配置（自动备份旧文件） |
 | `/api/profiles/<id>/ko-preview` | GET | 已登录 | 调用 `lib_ko.sh` 实时展开当前分支生效的 `.ko` 规则与文件存在状态 |
 | `/api/profiles/<id>/test-board` | POST | 已登录 | 测试板子 SSH 连通性，返回 hostname、kernel 版本与磁盘余量 |
-| `/api/jobs` | GET / POST | 已登录 | 获取任务列表 / 创建并启动新的构建或预检任务 |
-| `/api/jobs/<id>` | GET | 已登录 | 获取单个任务状态、阶段进度、待确认弹窗与当前累计日志 |
-| `/api/jobs/<id>/stream` | GET | 已登录 | SSE 实时流（推送增量 ANSI 日志、阶段变化、弹窗事件与结束状态） |
+| `/api/jobs` | GET / POST | 已登录 | 获取任务列表 / 创建并启动新的构建或预检任务（支持 `--git-ref` 指定历史提交） |
+| `/api/jobs/<id>` | GET | 已登录 | 获取单个任务状态、阶段进度、差异摘要、待确认弹窗与当前累计日志 |
+| `/api/jobs/<id>/stream` | GET | 已登录 | SSE 实时流（推送增量 ANSI 日志、阶段变化、差异摘要、弹窗事件与结束状态） |
 | `/api/jobs/<id>/respond` | POST | 已登录 | 提交运行中交互弹窗决策（如 NM/垃圾桶 `[1/2/3]`） |
 | `/api/jobs/<id>/cancel` | POST | 已登录 | 安全中止运行中的任务（操作者本人或管理员） |
 | `/api/jobs/<id>/log` | GET | 已登录 | 下载纯文本构建日志 |
-| `/api/archives` | GET | 已登录 | 扫描各 Profile 的历史发布归档与现网备份、元信息及 SHA-256 |
+| `/api/archives` | GET / DELETE | 读:已登录 / 删:创建者或admin | 扫描或安全删除历史发布归档与旧备份（自动修复 `latest` 软链） |
+| `/api/fs/browse` | GET | 已登录 | 只读浏览构建机目录/文件（含 `SDK`/`ROOTFS 仓`/`Git` 智能识别标签） |
 | `/api/archives/download` | GET | 已登录 | 支持 HTTP Range 断点续传的归档文件流式下载 |
 | `/api/configs` | GET | 已登录 | 列出可查看/编辑的本地 Profile 与 `ko_sync.conf` 文件列表 |
 | `/api/configs/file` | GET / PUT | 读:已登录 / 写:admin | 读取或保存配置文件（`bash -n` 校验 + `.bak` 自动备份） |

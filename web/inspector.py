@@ -813,11 +813,125 @@ class Inspector:
         chown_to_invoker(bak)
         return {"ok": True, "deleted": profile_id, "backup_path": str(bak)}
 
+    def inspect_base_conf(self, repo_dir: str) -> Dict[str, Any]:
+        info: Dict[str, Any] = {
+            "exists": False,
+            "path": "",
+            "base_image": "",
+            "resolved_path": "",
+            "file_exists": False,
+            "file_size_bytes": 0,
+            "is_lfs_pointer": False,
+            "base_sha256": "",
+            "base_label": "",
+            "raw_content": "",
+        }
+        if not repo_dir or not os.path.isdir(repo_dir):
+            return info
+        conf_path = Path(repo_dir) / "base.conf"
+        info["path"] = str(conf_path)
+        if not conf_path.is_file():
+            return info
+        info["exists"] = True
+        kv = self._parse_env_file(conf_path)
+        try:
+            info["raw_content"] = conf_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+        base_img = kv.get("BASE_IMAGE", "").strip()
+        info["base_image"] = base_img
+        info["base_sha256"] = kv.get("BASE_SHA256", "").strip()
+        info["base_label"] = kv.get("BASE_LABEL", "").strip()
+        if base_img:
+            resolved = base_img if os.path.isabs(base_img) else os.path.normpath(os.path.join(repo_dir, base_img))
+            info["resolved_path"] = resolved
+            if os.path.exists(resolved):
+                info["file_exists"] = True
+                try:
+                    st = os.stat(resolved)
+                    info["file_size_bytes"] = st.st_size
+                    if os.path.isfile(resolved) and st.st_size < 1024:
+                        head = Path(resolved).read_bytes()[:80]
+                        if b"version https://git-lfs.github.com/spec/v1" in head:
+                            info["is_lfs_pointer"] = True
+                except Exception:
+                    pass
+        return info
+
+    def update_base_conf(
+        self,
+        profile_id: str,
+        base_image: str,
+        base_label: str = "",
+        base_sha256: str = "",
+        user: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        prof = self.get_profile(profile_id, user=user)
+        if user is not None and not (can_edit_profile(prof, user) or user.get("role") == "admin"):
+            raise PermissionError("无权修改该 Profile 关联数据仓的 base.conf")
+        repo_dir = prof.get("ROOTFS_REPO", "")
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError("该 Profile 未配置有效的 ROOTFS_REPO 目录")
+        base_image = (base_image or "").strip()
+        if not base_image or any(c in base_image for c in ("\n", "\r", "`", "$")):
+            raise ValueError("底座路径 (BASE_IMAGE) 不能为空或包含非法字符")
+
+        lock_fd, _ = _acquire_brief_lock(
+            "repo",
+            repo_dir,
+            {
+                "PID": str(os.getpid()),
+                "USER": (user.get("username") if user else prof["SDK_USER"]),
+                "PROFILE": prof["PROFILE_NAME"],
+                "PROFILE_KEY": prof["profile_safe"],
+                "REPO_DIR": repo_dir,
+                "STARTED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
+                "STAGE": "edit_base_conf",
+            },
+        )
+        try:
+            conf_path = Path(repo_dir) / "base.conf"
+            backup_path = ""
+            if conf_path.is_file():
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                bak = Path(f"{conf_path}.bak.{stamp}")
+                shutil.copy2(str(conf_path), str(bak))
+                chown_to_user(bak, prof["SDK_USER"])
+                backup_path = str(bak)
+
+            def _q(val: str) -> str:
+                esc = val.replace("\\", "\\\\").replace('"', '\\"')
+                return f'"{esc}"'
+
+            lines = [
+                "# 根文件系统底座配置（由 Web 控制台更新）",
+                f"BASE_IMAGE={_q(base_image)}",
+            ]
+            if base_label.strip():
+                lines.append(f"BASE_LABEL={_q(base_label.strip())}")
+            if base_sha256.strip():
+                lines.append(f"BASE_SHA256={_q(base_sha256.strip())}")
+            content = "\n".join(lines) + "\n"
+
+            tmp_out = conf_path.with_name("base.conf.tmp")
+            tmp_out.write_text(content, encoding="utf-8")
+            os.replace(str(tmp_out), str(conf_path))
+            os.chmod(str(conf_path), 0o644)
+            chown_to_user(conf_path, prof["SDK_USER"])
+            return {"ok": True, "base_info": self.inspect_base_conf(repo_dir), "backup_path": backup_path}
+        finally:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                os.close(lock_fd)
+            except Exception:
+                pass
+
     def get_profile_detail(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         prof = self.get_profile(profile_id, user=user)
         sdk_user = prof["SDK_USER"]
         kernel_git = inspect_git_repo(prof.get("SDK_KERNEL_GIT_DIR", ""), sdk_user)
         repo_git = inspect_git_repo(prof.get("ROOTFS_REPO", ""), sdk_user)
+        base_info = self.inspect_base_conf(prof.get("ROOTFS_REPO", ""))
         ko_preview = self.preview_ko_rules(profile_id, user=user)
         sdk_lock = probe_resource_lock("sdk", prof.get("SDK_DIR", ""))
         repo_lock = probe_resource_lock("repo", prof.get("ROOTFS_REPO", ""))
@@ -827,12 +941,263 @@ class Inspector:
             "profile": prof,
             "kernel_git": kernel_git,
             "repo_git": repo_git,
+            "base_info": base_info,
             "ko_preview": ko_preview,
             "repo_references": repo_refs,
             "locks": {
                 "sdk": sdk_lock,
                 "repo": repo_lock,
             },
+        }
+
+    def git_fetch(
+        self,
+        profile_id: str,
+        kind: str,
+        user: Optional[Dict[str, Any]] = None,
+        git_user: str = "",
+        git_password: str = "",
+    ) -> Dict[str, Any]:
+        if kind not in ("kernel", "repo"):
+            raise ValueError("kind 必须为 kernel 或 repo")
+        prof = self.get_profile(profile_id, user=user)
+        sdk_user = prof["SDK_USER"]
+        actor = (user.get("username") if user else "") or sdk_user
+        if kind == "kernel":
+            repo_dir = prof.get("SDK_KERNEL_GIT_DIR", "")
+            lock_kind, lock_target = "sdk", prof.get("SDK_DIR", "")
+        else:
+            repo_dir = prof.get("ROOTFS_REPO", "")
+            lock_kind, lock_target = "repo", repo_dir
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError(f"仓库目录不存在: {repo_dir}")
+
+        lock_fd = -1
+        secret_dir = None
+        if lock_target:
+            lock_fd, _ = _acquire_brief_lock(
+                lock_kind,
+                lock_target,
+                {
+                    "PID": str(os.getpid()),
+                    "USER": actor,
+                    "PROFILE": prof["PROFILE_NAME"],
+                    "PROFILE_KEY": prof["profile_safe"],
+                    "SDK_DIR": prof.get("SDK_DIR", ""),
+                    "REPO_DIR": prof.get("ROOTFS_REPO", ""),
+                    "STARTED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "STAGE": f"git_fetch_{kind}",
+                },
+            )
+        try:
+            env_extra: Dict[str, str] = {"GIT_TERMINAL_PROMPT": "0"}
+            if kind == "repo":
+                env_extra["GIT_LFS_SKIP_SMUDGE"] = "1"
+            if git_password:
+                secret_dir = Path(tempfile.mkdtemp(prefix="rk_fetch_sec_", dir="/tmp"))
+                os.chmod(str(secret_dir), 0o711)
+                askpass = secret_dir / "askpass.sh"
+                u_q = shlex.quote(git_user)
+                p_q = shlex.quote(git_password)
+                askpass.write_text(
+                    "#!/bin/bash\ncase \"$1\" in\n"
+                    f"  *Username*|*username*) printf '%s\\n' {u_q} ;;\n"
+                    f"  *) printf '%s\\n' {p_q} ;;\n"
+                    "esac\n",
+                    encoding="utf-8",
+                )
+                os.chmod(str(askpass), 0o700)
+                chown_to_user(askpass, sdk_user)
+                env_extra["GIT_ASKPASS"] = str(askpass)
+
+            p = run_as_user(sdk_user, ["git", "-C", repo_dir, "fetch", "--prune", "origin"], env_extra=env_extra, timeout=90)
+            if p.returncode != 0:
+                err = (p.stderr or p.stdout or "").strip()
+                raise RuntimeError(f"git fetch origin 失败: {err or '认证失败或远端不可达'}")
+            return {
+                "ok": True,
+                "kind": kind,
+                "output": (p.stdout + "\n" + p.stderr).strip(),
+                "git": inspect_git_repo(repo_dir, sdk_user),
+            }
+        finally:
+            if secret_dir:
+                shutil.rmtree(str(secret_dir), ignore_errors=True)
+            if lock_fd >= 0:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    os.close(lock_fd)
+                except Exception:
+                    pass
+
+    def git_create_branch(
+        self,
+        profile_id: str,
+        kind: str,
+        new_branch: str,
+        base_ref: str = "",
+        user: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        if kind not in ("kernel", "repo"):
+            raise ValueError("kind 必须为 kernel 或 repo")
+        new_branch = (new_branch or "").strip()
+        base_ref = (base_ref or "").strip()
+        if not new_branch or not re.match(r"^[A-Za-z0-9._/-]+$", new_branch) or ".." in new_branch or new_branch.startswith("/") or new_branch.endswith("/"):
+            raise ValueError("新分支名不合法（仅允许字母、数字、点、下划线、连字符与斜杠，且不能含 ..）")
+        if base_ref and any(c in base_ref for c in (" ", "\n", "\r", ";", "&", "|", "$", "`")):
+            raise ValueError("起点引用格式非法")
+
+        prof = self.get_profile(profile_id, user=user)
+        sdk_user = prof["SDK_USER"]
+        actor = (user.get("username") if user else "") or sdk_user
+        if kind == "kernel":
+            repo_dir = prof.get("SDK_KERNEL_GIT_DIR", "")
+            lock_kind, lock_target = "sdk", prof.get("SDK_DIR", "")
+        else:
+            repo_dir = prof.get("ROOTFS_REPO", "")
+            lock_kind, lock_target = "repo", repo_dir
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError(f"仓库目录不存在: {repo_dir}")
+
+        lock_fd = -1
+        if lock_target:
+            lock_fd, _ = _acquire_brief_lock(
+                lock_kind,
+                lock_target,
+                {
+                    "PID": str(os.getpid()),
+                    "USER": actor,
+                    "PROFILE": prof["PROFILE_NAME"],
+                    "PROFILE_KEY": prof["profile_safe"],
+                    "SDK_DIR": prof.get("SDK_DIR", ""),
+                    "REPO_DIR": prof.get("ROOTFS_REPO", ""),
+                    "STARTED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "STAGE": f"git_create_branch_{kind}",
+                },
+            )
+        try:
+            p_st = run_as_user(sdk_user, ["git", "-C", repo_dir, "status", "--porcelain"], timeout=15)
+            dirty = [ln for ln in p_st.stdout.splitlines() if ln.strip()]
+            if dirty:
+                raise RuntimeError(f"仓库存在 {len(dirty)} 项未提交改动，已阻止新建并切换分支，请先处理工作区。")
+
+            env_extra = {"GIT_LFS_SKIP_SMUDGE": "1"} if kind == "repo" else {}
+            cmd = ["git", "-C", repo_dir, "checkout", "-b", new_branch]
+            if base_ref:
+                cmd.append(base_ref)
+            p = run_as_user(sdk_user, cmd, env_extra=env_extra, timeout=60)
+            if p.returncode != 0:
+                err = (p.stderr or p.stdout or "").strip()
+                raise RuntimeError(f"创建新分支失败: {err}")
+            return {
+                "ok": True,
+                "kind": kind,
+                "branch": new_branch,
+                "base_ref": base_ref or "HEAD",
+                "git": inspect_git_repo(repo_dir, sdk_user),
+            }
+        finally:
+            if lock_fd >= 0:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    os.close(lock_fd)
+                except Exception:
+                    pass
+
+    def get_git_log(
+        self,
+        profile_id: str,
+        kind: str = "repo",
+        limit: int = 30,
+        user: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        if kind not in ("kernel", "repo"):
+            raise ValueError("kind 必须为 kernel 或 repo")
+        limit = max(1, min(int(limit or 30), 100))
+        prof = self.get_profile(profile_id, user=user)
+        sdk_user = prof["SDK_USER"]
+        repo_dir = prof.get("SDK_KERNEL_GIT_DIR", "") if kind == "kernel" else prof.get("ROOTFS_REPO", "")
+        if not repo_dir or not os.path.isdir(repo_dir):
+            return {"kind": kind, "commits": []}
+
+        fmt = "%H%x1f%h%x1f%ci%x1f%an%x1f%ae%x1f%D%x1f%s"
+        p = run_as_user(sdk_user, ["git", "-C", repo_dir, "log", f"-n{limit}", f"--format={fmt}"], timeout=15)
+        if p.returncode != 0:
+            return {"kind": kind, "commits": [], "error": p.stderr.strip()}
+        commits = []
+        for ln in p.stdout.splitlines():
+            parts = ln.split("\x1f")
+            if len(parts) < 7:
+                continue
+            commits.append({
+                "sha": parts[0],
+                "short_sha": parts[1],
+                "date": parts[2],
+                "author_name": parts[3],
+                "author_email": parts[4],
+                "refs": parts[5],
+                "subject": parts[6],
+            })
+        return {"kind": kind, "commits": commits}
+
+    def get_git_commit_diff(
+        self,
+        profile_id: str,
+        sha: str,
+        kind: str = "repo",
+        user: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        if kind not in ("kernel", "repo"):
+            raise ValueError("kind 必须为 kernel 或 repo")
+        sha = (sha or "").strip()
+        if not sha or not re.match(r"^[A-Za-z0-9._/~^-]+$", sha):
+            raise ValueError("非法的 commit 引用")
+        prof = self.get_profile(profile_id, user=user)
+        sdk_user = prof["SDK_USER"]
+        repo_dir = prof.get("SDK_KERNEL_GIT_DIR", "") if kind == "kernel" else prof.get("ROOTFS_REPO", "")
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError("仓库目录不存在")
+
+        p_meta = run_as_user(
+            sdk_user,
+            ["git", "-C", repo_dir, "show", "-s", "--format=%H%x1f%h%x1f%ci%x1f%an%x1f%ae%x1f%B", sha],
+            timeout=10,
+        )
+        if p_meta.returncode != 0:
+            raise RuntimeError(f"读取提交失败: {p_meta.stderr.strip()}")
+        parts = p_meta.stdout.split("\x1f", 5)
+
+        p_stat = run_as_user(sdk_user, ["git", "-C", repo_dir, "show", "--shortstat", "--format=", sha], timeout=15)
+        p_files = run_as_user(sdk_user, ["git", "-C", repo_dir, "diff-tree", "--no-commit-id", "--name-status", "-r", "--root", sha], timeout=15)
+        files = []
+        added = modified = deleted = 0
+        for ln in p_files.stdout.splitlines():
+            if not ln.strip():
+                continue
+            segs = ln.split("\t")
+            st = segs[0] if segs else "M"
+            fpath = segs[-1] if len(segs) >= 2 else ln
+            if st.startswith("A"):
+                added += 1
+            elif st.startswith("D"):
+                deleted += 1
+            else:
+                modified += 1
+            if len(files) < 150:
+                files.append({"status": st, "path": fpath})
+        return {
+            "sha": parts[0] if len(parts) > 0 else sha,
+            "short_sha": parts[1] if len(parts) > 1 else sha[:7],
+            "date": parts[2] if len(parts) > 2 else "",
+            "author_name": parts[3] if len(parts) > 3 else "",
+            "author_email": parts[4] if len(parts) > 4 else "",
+            "message": parts[5].strip() if len(parts) > 5 else "",
+            "shortstat": p_stat.stdout.strip(),
+            "added": added,
+            "modified": modified,
+            "deleted": deleted,
+            "total_files": added + modified + deleted,
+            "files": files,
         }
 
     def checkout_branch(self, profile_id: str, kind: str, target: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -1037,9 +1402,28 @@ done
             "ssh",
             "-o", "ConnectTimeout=5",
             "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "UserKnownHostsFile=/dev/null",
             "-o", "LogLevel=ERROR",
         ]
+        # Inherit build user's ~/.ssh keys & known_hosts when running as root under systemd
+        key_user = _default_sdk_user()
+        key_home = ""
+        if os.geteuid() == 0 and key_user and key_user != "root":
+            try:
+                key_home = pwd.getpwnam(key_user).pw_dir
+            except Exception:
+                key_home = ""
+        if key_home and os.path.isdir(os.path.join(key_home, ".ssh")):
+            for kname in ("id_ed25519", "id_rsa", "id_ecdsa"):
+                kp = os.path.join(key_home, ".ssh", kname)
+                if os.path.isfile(kp):
+                    ssh_base.extend(["-i", kp])
+            kh = os.path.join(key_home, ".ssh", "known_hosts")
+            if os.path.isfile(kh):
+                ssh_base.extend(["-o", f"UserKnownHostsFile={kh}"])
+            else:
+                ssh_base.extend(["-o", "UserKnownHostsFile=/dev/null"])
+        else:
+            ssh_base.extend(["-o", "UserKnownHostsFile=/dev/null"])
 
         pass_file = None
         try:
@@ -1211,6 +1595,7 @@ done
                     "profile_safe": psafe,
                     "profile_owner": p.get("owner", ""),
                     "profile_visibility": p.get("visibility", "public"),
+                    "can_delete": bool(can_edit_profile(p, user)) if user else False,
                     "release": sub.name,
                     "dir_path": str(sub),
                     "is_latest": (sub.name == latest_target),
@@ -1246,6 +1631,59 @@ done
             if candidate.is_file():
                 return candidate
         raise FileNotFoundError("指定的归档文件不存在")
+
+    def delete_archive(self, profile_safe: str, release: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        for seg in (profile_safe, release):
+            if not seg or "/" in seg or "\\" in seg or ".." in seg:
+                raise ValueError("非法的归档参数")
+        target_prof = None
+        for p in self.list_profiles(user=user):
+            if p.get("parse_error"):
+                continue
+            if p["profile_safe"] == profile_safe or p["id"] == profile_safe:
+                target_prof = p
+                break
+        if not target_prof:
+            raise FileNotFoundError("未找到对应的 Profile 或无权访问")
+        if not can_edit_profile(target_prof, user):
+            raise PermissionError("无权删除该 Profile 的发布归档（仅创建者或管理员可删除）")
+
+        base_dir = (Path(target_prof["RELEASE_OUT_DIR"]) / target_prof["profile_safe"]).resolve()
+        arch_dir = (base_dir / release).resolve()
+        if not str(arch_dir).startswith(str(base_dir) + os.sep) or not arch_dir.is_dir() or arch_dir.is_symlink():
+            raise FileNotFoundError("指定的归档目录不存在或路径非法")
+
+        freed = 0
+        for root_p, _, fnames in os.walk(str(arch_dir)):
+            for fn in fnames:
+                try:
+                    freed += os.path.getsize(os.path.join(root_p, fn))
+                except OSError:
+                    pass
+
+        shutil.rmtree(str(arch_dir))
+
+        # Repair `latest` symlink if it pointed to the deleted release
+        latest_link = base_dir / "latest"
+        if latest_link.is_symlink():
+            try:
+                cur_target = os.readlink(str(latest_link))
+            except Exception:
+                cur_target = ""
+            if cur_target == release or not (base_dir / cur_target).is_dir():
+                remaining = sorted(
+                    [d.name for d in base_dir.iterdir() if d.is_dir() and not d.is_symlink() and not d.name.startswith("pre_backup_")],
+                    reverse=True,
+                )
+                try:
+                    latest_link.unlink()
+                except Exception:
+                    pass
+                if remaining:
+                    os.symlink(remaining[0], str(latest_link))
+                    chown_to_user(latest_link, target_prof["SDK_USER"])
+
+        return {"ok": True, "profile_safe": target_prof["profile_safe"], "release": release, "freed_bytes": freed}
 
     def list_editable_configs(self, user: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
         """List visible whitelisted config files: visible profiles/*.local.conf and linked repo ko_sync.conf."""

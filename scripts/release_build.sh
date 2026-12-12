@@ -24,6 +24,7 @@ BOARD_ROOT=""
 BOARD_PASS_FILE=""
 BOARD_IMG=""
 FROM_GIT=0
+GIT_REF=""
 BASE_INPUT=""
 BUILD_UBOOT=0
 BUILD_KERNEL=0
@@ -67,6 +68,7 @@ show_help() {
   --board <user@ip>         直连板端，增量同步当前运行根文件系统
   --board-img <path>        从已导出的板端镜像/目录构建 (.img/.ext4/.7z/.img.zst/.tar.zst/目录)
   --from-git                不连接板端，直接从数据仓当前 Git 分支 (base.conf + overlay/ + meta/) 打包
+  --git-ref <commit/tag>    配合 --from-git 使用，从指定历史 commit / tag / 分支无损还原（不改动当前工作区）
 
 板端与差异提取选项:
   --board-root <path>       指定板端绑定挂载点 (默认 <BOARD_DEFAULT_ROOT>.<pid>)
@@ -147,6 +149,11 @@ while [[ $# -gt 0 ]]; do
         --from-git)
             FROM_GIT=1
             shift
+            ;;
+        --git-ref)
+            [[ $# -lt 2 ]] && { echo "错误: --git-ref 需要参数 (commit/tag/分支)" >&2; exit 1; }
+            GIT_REF="$2"
+            shift 2
             ;;
         -b|--base)
             [[ $# -lt 2 ]] && { echo "错误: -b 需要参数" >&2; exit 1; }
@@ -894,6 +901,10 @@ BOARD_MOUNTED=0
 
 cleanup() {
     set +e
+    if [[ -n "${GIT_REF_WORKTREE:-}" && -d "${GIT_REF_WORKTREE}" && -n "${REPO_DIR:-}" ]]; then
+        run_as_sdk_user "git -C '$REPO_DIR' worktree remove --force '$GIT_REF_WORKTREE' >/dev/null 2>&1 || true"
+        rm -rf "${GIT_REF_WORKTREE}" 2>/dev/null || true
+    fi
     if [[ $BOARD_MOUNTED -eq 1 && -n "$BOARD_HOST" ]]; then
         rk_ssh_exec "umount '$BOARD_ROOT' 2>/dev/null || umount -l '$BOARD_ROOT' 2>/dev/null || true; rmdir '$BOARD_ROOT' 2>/dev/null || true" >/dev/null 2>&1 || true
     fi
@@ -1084,6 +1095,9 @@ check_sensitive_data() {
                                 ;;
                             3)
                                 echo "已停止打包，请手动处理后再重新运行脚本。"
+                                if [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then
+                                    printf '\n@@RK_EVENT@@{"type":"cancelled","reason":"nm_prompt_stop"}\n'
+                                fi
                                 exit 0
                                 ;;
                             *)
@@ -1183,6 +1197,9 @@ check_sensitive_data() {
                             ;;
                         3)
                             echo "已停止打包，请手动处理后再重新运行脚本。"
+                            if [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then
+                                printf '\n@@RK_EVENT@@{"type":"cancelled","reason":"trash_prompt_stop"}\n'
+                            fi
                             exit 0
                             ;;
                         *)
@@ -1515,20 +1532,48 @@ elif [[ -n "$BOARD_IMG" ]]; then
 else
     rk_update_lock_stage "apply_git"
     rk_timer_start "从 Git 数据仓还原 rootfs"
+    EFFECTIVE_REPO="$REPO_DIR"
+    GIT_REF_WORKTREE=""
+    if [[ -n "$GIT_REF" ]]; then
+        run_as_sdk_user "git -C '$REPO_DIR' rev-parse --verify '${GIT_REF}^{commit}' >/dev/null 2>&1" || {
+            echo "错误: 数据仓中找不到指定历史提交/引用: ${GIT_REF}" >&2
+            exit 1
+        }
+        GIT_REF_WORKTREE="${WORK_RUN}/git_ref_wt"
+        mkdir -p "$(dirname "$GIT_REF_WORKTREE")"
+        chown "${SDK_USER}:${SDK_USER}" "$WORK_RUN" 2>/dev/null || true
+        echo "[Step 2] 正在创建临时只读工作树检出历史版本 ${GIT_REF} (不改动原数据仓工作区)..."
+        run_as_sdk_user "GIT_LFS_SKIP_SMUDGE=1 git -C '$REPO_DIR' worktree add --detach '$GIT_REF_WORKTREE' '$GIT_REF'"
+        if command -v git-lfs >/dev/null 2>&1 && [[ -d "${GIT_REF_WORKTREE}/overlay" ]]; then
+            run_as_sdk_user "cd '$GIT_REF_WORKTREE' && git lfs pull -I 'overlay/**' >/dev/null 2>&1 || true"
+        fi
+        EFFECTIVE_REPO="$GIT_REF_WORKTREE"
+        if [[ -f "${EFFECTIVE_REPO}/base.conf" ]]; then
+            # shellcheck disable=SC1090
+            source "${EFFECTIVE_REPO}/base.conf"
+        fi
+    fi
+
     BASE_ARG="${BASE_INPUT:-${BASE_IMAGE:-}}"
-    [[ -n "$BASE_ARG" ]] || { echo "错误: --from-git 模式需要在 ${REPO_DIR}/base.conf 或 -b 中指定底座镜像" >&2; exit 1; }
+    [[ -n "$BASE_ARG" ]] || { echo "错误: --from-git 模式需要在 ${EFFECTIVE_REPO}/base.conf 或 -b 中指定底座镜像" >&2; exit 1; }
     if [[ -n "$BASE_INPUT" ]]; then
         BASE_PATH="$(resolve_input_path "$BASE_ARG")"
     else
-        [[ "$BASE_ARG" = /* ]] && BASE_PATH="$BASE_ARG" || BASE_PATH="${REPO_DIR}/${BASE_ARG}"
+        if [[ "$BASE_ARG" = /* ]]; then
+            BASE_PATH="$BASE_ARG"
+        elif [[ -e "${EFFECTIVE_REPO}/${BASE_ARG}" ]]; then
+            BASE_PATH="${EFFECTIVE_REPO}/${BASE_ARG}"
+        else
+            BASE_PATH="${REPO_DIR}/${BASE_ARG}"
+        fi
     fi
     [[ -e "$BASE_PATH" ]] || { echo "错误: 底座不存在: $BASE_PATH" >&2; exit 1; }
-    echo "[Step 2] 从数据仓 (${REPO_DIR}) 还原 rootfs..."
+    echo "[Step 2] 从数据仓 (${EFFECTIVE_REPO}${GIT_REF:+ @ ${GIT_REF}}) 还原 rootfs..."
     BASE_DIR="$(prepare_source "$BASE_PATH" "base")"
     rsync -aHAXx "${BASE_DIR}/" "${STAGE_DIR}/"
     python3 "${SCRIPT_DIR}/rootfs_tool.py" apply \
         --target "$STAGE_DIR" \
-        --repo "$REPO_DIR"
+        --repo "$EFFECTIVE_REPO"
     rk_timer_end
 fi
 
@@ -1565,6 +1610,38 @@ if [[ $FROM_GIT -eq 0 && $NO_EXTRACT -eq 0 ]]; then
     bash "${SCRIPT_DIR}/extract_diff.sh" "${EXTRACT_ARGS[@]}" "$STAGE_DIR"
     chown -R "${SDK_USER}:${SDK_USER}" "${REPO_DIR}/overlay" "${REPO_DIR}/meta" 2>/dev/null || true
     ensure_overlay_lfs_rules
+    if [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then
+        DIFF_ST_OUT="$(run_as_sdk_user "git -C '$REPO_DIR' status --porcelain -- .gitattributes overlay meta 2>/dev/null || true")"
+        python3 -c '
+import json, sys
+lines = [ln for ln in sys.argv[1].splitlines() if ln.strip()]
+added = modified = deleted = 0
+samples = []
+for ln in lines:
+    code = ln[:2]
+    p = ln[3:].strip()
+    if "?" in code or "A" in code:
+        added += 1
+        kind = "A"
+    elif "D" in code:
+        deleted += 1
+        kind = "D"
+    else:
+        modified += 1
+        kind = "M"
+    if len(samples) < 40:
+        samples.append({"kind": kind, "path": p})
+payload = {
+    "type": "diff_summary",
+    "total": len(lines),
+    "added": added,
+    "modified": modified,
+    "deleted": deleted,
+    "samples": samples,
+}
+print("\n@@RK_EVENT@@" + json.dumps(payload, ensure_ascii=False), flush=True)
+' "$DIFF_ST_OUT"
+    fi
     rk_timer_end
 fi
 
@@ -1630,7 +1707,7 @@ if [[ $AUTO_COMMIT -eq 1 ]]; then
             printf -v esc_push_askpass '%q' "${ROOTFS_KIT_GIT_ASKPASS}"
             push_env="GIT_ASKPASS=${esc_push_askpass} GIT_TERMINAL_PROMPT=0"
         fi
-        run_as_sdk_user "cd '$REPO_DIR' && ${push_env} git push"
+        run_as_sdk_user "cd '$REPO_DIR' && if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then ${push_env} git push; else ${push_env} git push -u origin HEAD; fi"
     fi
     rk_timer_end
 fi
