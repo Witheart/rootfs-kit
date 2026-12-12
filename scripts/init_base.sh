@@ -376,9 +376,11 @@ else
             echo "  正在从 origin 仅拉取该提交的指定 LFS 文件: ${SOURCE_FILE} ..."
             ASK_PFX="$(git_askpass_prefix)"
             if ! run_as_sdk_user "${ASK_PFX}git -C $(esc_q "$REPO_DIR") lfs fetch origin $(esc_q "$FULL_SHA") -I $(esc_q "$SOURCE_FILE")"; then
+                echo ""
                 echo "错误: git lfs fetch 拉取失败！若远端需要 HTTP 认证，请在界面中填写 Git 用户名与密码后重试。" >&2
                 exit 1
             fi
+            echo ""
             if [[ ! -f "$LFS_OBJ_PATH" ]]; then
                 echo "  尝试按提交引用补充拉取 LFS 对象..."
                 run_as_sdk_user "${ASK_PFX}git -C $(esc_q "$REPO_DIR") lfs fetch origin $(esc_q "$FULL_SHA")"
@@ -612,7 +614,7 @@ else
     run_as_sdk_user "git -C $(esc_q "$REPO_DIR") -c user.name=$(esc_q "$GIT_AUTHOR_NAME") -c user.email=$(esc_q "$GIT_AUTHOR_EMAIL") commit -m $(esc_q "$COMMIT_MSG")"
     NEW_COMMIT="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") rev-parse --short HEAD")"
     echo "  ✓ 已生成独立提交: ${NEW_COMMIT} (${TARGET_BRANCH})"
-    run_as_sdk_user "git -C $(esc_q "$REPO_DIR") show --stat --oneline -n 1"
+    run_as_sdk_user "git --no-pager -C $(esc_q "$REPO_DIR") show --stat --oneline -n 1"
 fi
 
 PUSHED_JSON="false"

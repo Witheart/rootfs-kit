@@ -126,8 +126,50 @@
   }
 
   // ANSI escape -> safe HTML spans
+  function normalizeTerminalText(text) {
+    // 1) Strip non-SGR escape sequences (CSI other than 'm', VT100 keypad ESC=/ESC>, OSC)
+    let s = String(text || '')
+      .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+      .replace(/\x1b\[[0-9;?]*[A-LN-Za-ln-z]/g, '')
+      .replace(/\x1b[=>]/g, '')
+      .replace(/\r\n/g, '\n');
+
+    // 2) Simulate \r (carriage return overwrite) and \x08 (backspace) per line
+    const rawLines = s.split('\n');
+    const outLines = rawLines.map((line) => {
+      if (!line.includes('\r') && !line.includes('\x08')) return line;
+      const buf = [];
+      let col = 0;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '\x1b' && line[i + 1] === '[') {
+          const end = line.indexOf('m', i + 2);
+          if (end !== -1) {
+            const seq = line.slice(i, end + 1);
+            // Attach SGR sequence at current cursor position without advancing visible column
+            if (col < buf.length) buf[col] = seq + buf[col];
+            else buf.push(seq);
+            i = end;
+            continue;
+          }
+        }
+        if (ch === '\r') {
+          buf.length = 0;
+          col = 0;
+        } else if (ch === '\x08') {
+          if (col > 0) col--;
+        } else {
+          buf[col] = ch;
+          col++;
+        }
+      }
+      return buf.join('').replace(/\s+$/, '');
+    });
+    return outLines.join('\n');
+  }
+
   function renderAnsi(text) {
-    const clean = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const clean = normalizeTerminalText(text);
     const regex = /\x1b\[([0-9;]*)m/g;
     let out = '';
     let last = 0;
@@ -2879,7 +2921,9 @@
     $('jd-meta').textContent =
       `ID: ${job.id} | 操作人: ${job.operator_display} | Git 提交人: ${job.git_author || '未涉及/仓库本地'} | 开始: ${(job.created_at || '').replace('T', ' ')}`;
     $('jd-cmd').textContent = job.cmd_display || '';
-    $('jd-download-log').href = `/api/jobs/${encodeURIComponent(job.id)}/log`;
+    const dlEl = $('jd-download-log');
+    dlEl.href = `/api/jobs/${encodeURIComponent(job.id)}/log`;
+    dlEl.setAttribute('download', `rootfs-kit_${job.id}.log`);
 
     const canCancel = (job.status === 'running' || job.status === 'waiting_input') &&
       (state.user.role === 'admin' || state.user.username === job.operator);
@@ -2987,6 +3031,40 @@
   $('pm-close').addEventListener('click', () => $('prompt-modal').classList.add('hidden'));
   $('term-filter').addEventListener('input', renderTerminalText);
   $('btn-refresh-jobs').addEventListener('click', loadJobs);
+
+  $('jd-download-log').addEventListener('click', async (e) => {
+    e.preventDefault();
+    const jobId = state.selectedJobId;
+    if (!jobId) return;
+    const url = `/api/jobs/${encodeURIComponent(jobId)}/log`;
+    const fname = `rootfs-kit_${jobId}.log`;
+    try {
+      const resp = await fetch(url, { credentials: 'same-origin' });
+      if (!resp.ok) {
+        let msg = `下载日志失败 (HTTP ${resp.status})`;
+        try {
+          const j = await resp.json();
+          if (j && j.error) msg = j.error;
+        } catch (_) {}
+        showToast(msg, 'err');
+        return;
+      }
+      const raw = await resp.text();
+      const cleaned = normalizeTerminalText(raw).replace(/\x1b\[[0-9;]*m/g, '');
+      const blob = new Blob([cleaned], { type: 'text/plain;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+      showToast(`已下载 ${fname}`);
+    } catch (err) {
+      showToast(`下载日志失败: ${err.message}`, 'err');
+    }
+  });
 
   $('jd-cancel-btn').addEventListener('click', async () => {
     if (!state.selectedJob) return;

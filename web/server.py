@@ -206,7 +206,8 @@ class RequestHandler(BaseHTTPRequestHandler):
         quoted_fname = urllib.parse.quote(fname)
 
         self.send_response(status)
-        self.send_header("Content-Type", "application/octet-stream")
+        ctype = "text/plain; charset=utf-8" if fname.lower().endswith((".log", ".txt")) else "application/octet-stream"
+        self.send_header("Content-Type", ctype)
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(length))
         self.send_header("Content-Disposition", f"attachment; filename=\"{fname}\"; filename*=UTF-8''{quoted_fname}")
