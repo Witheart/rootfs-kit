@@ -74,6 +74,8 @@ inspect_profile_meta() {
     (
         PROFILE_NAME=""
         PROFILE_DESC=""
+        PROFILE_OWNER=""
+        PROFILE_VISIBILITY=""
         CHIP_FAMILY=""
         SDK_DIR=""
         ROOTFS_REPO=""
@@ -82,15 +84,18 @@ inspect_profile_meta() {
         # shellcheck disable=SC1090
         source "$pfile" >/dev/null 2>&1 || true
         PROFILE_NAME="${PROFILE_NAME:-$(basename "$pfile")}"
+        if [[ -n "$PROFILE_OWNER" ]]; then
+            PROFILE_NAME="${PROFILE_NAME} (${PROFILE_OWNER})"
+        fi
         CHIP_FAMILY="${CHIP_FAMILY:-generic}"
         SDK_KERNEL_GIT_DIR="${SDK_KERNEL_GIT_DIR:-$([[ -n "$SDK_DIR" ]] && echo "${SDK_DIR}/kernel" || echo "")}"
         local kbranch="-"
-        if [[ -n "$SDK_KERNEL_GIT_DIR" ]] && git -C "$SDK_KERNEL_GIT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            kbranch="$(git -C "$SDK_KERNEL_GIT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '-')"
+        if [[ -n "$SDK_KERNEL_GIT_DIR" ]] && git -c safe.directory='*' -C "$SDK_KERNEL_GIT_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            kbranch="$(git -c safe.directory='*' -C "$SDK_KERNEL_GIT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '-')"
         fi
         local rbranch="-"
-        if [[ -n "$ROOTFS_REPO" ]] && git -C "$ROOTFS_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            rbranch="$(git -C "$ROOTFS_REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '-')"
+        if [[ -n "$ROOTFS_REPO" ]] && git -c safe.directory='*' -C "$ROOTFS_REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            rbranch="$(git -c safe.directory='*' -C "$ROOTFS_REPO" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '-')"
         fi
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
             "$PROFILE_NAME" "$PROFILE_DESC" "$CHIP_FAMILY" "$SDK_DIR" "$ROOTFS_REPO" "$DEFAULT_BOARD" "$kbranch" "$rbranch"
@@ -115,12 +120,12 @@ select_or_switch_branch() {
     local repo_path="$2"
     local is_lfs="${3:-0}"
     [[ -n "$repo_path" && -d "$repo_path" ]] || return 0
-    git -C "$repo_path" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+    git -c safe.directory='*' -C "$repo_path" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
 
     local cur_br cur_sha dirty_cnt dirty_tag
-    cur_br="$(git -C "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'unknown')"
-    cur_sha="$(git -C "$repo_path" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
-    dirty_cnt="$(git -C "$repo_path" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
+    cur_br="$(git -c safe.directory='*' -C "$repo_path" rev-parse --abbrev-ref HEAD 2>/dev/null || echo 'unknown')"
+    cur_sha="$(git -c safe.directory='*' -C "$repo_path" rev-parse --short HEAD 2>/dev/null || echo 'unknown')"
+    dirty_cnt="$(git -c safe.directory='*' -C "$repo_path" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
     if [[ "$dirty_cnt" -gt 0 ]]; then
         dirty_tag="${C_BYELLOW}[工作区有 ${dirty_cnt} 项未提交改动]${C_RESET}"
     else
@@ -136,7 +141,7 @@ select_or_switch_branch() {
         rshort="${rb#*/}"
         [[ "$rshort" == "HEAD" ]] && continue
         remote_by_short["$rshort"]="$rb"
-    done < <(git -C "$repo_path" branch -r --format='%(refname:short)' 2>/dev/null | sort)
+    done < <(git -c safe.directory='*' -C "$repo_path" branch -r --format='%(refname:short)' 2>/dev/null | sort)
 
     # Collect local branches + remote-only branches (deduplicated)
     local -a candidates=()
@@ -151,7 +156,7 @@ select_or_switch_branch() {
         [[ -n "${seen[$b]:-}" ]] && continue
         seen["$b"]=1
         candidates+=("$b")
-        up="$(git -C "$repo_path" rev-parse --abbrev-ref "${b}@{upstream}" 2>/dev/null || true)"
+        up="$(git -c safe.directory='*' -C "$repo_path" rev-parse --abbrev-ref "${b}@{upstream}" 2>/dev/null || true)"
         if [[ -n "$up" ]]; then
             cand_tags+=("${C_DIM}(跟踪 ${up})${C_RESET}")
         elif [[ -n "${remote_by_short[$b]:-}" ]]; then
@@ -159,7 +164,7 @@ select_or_switch_branch() {
         else
             cand_tags+=("${C_DIM}(仅本地)${C_RESET}")
         fi
-    done < <(git -C "$repo_path" branch --format='%(refname:short)' 2>/dev/null | sort)
+    done < <(git -c safe.directory='*' -C "$repo_path" branch --format='%(refname:short)' 2>/dev/null | sort)
 
     while IFS= read -r rb; do
         [[ -n "$rb" ]] || continue
@@ -170,10 +175,10 @@ select_or_switch_branch() {
         seen["$rshort"]=1
         candidates+=("$rb")
         cand_tags+=("${C_MAGENTA}(远端分支，切换将新建本地跟踪分支)${C_RESET}")
-    done < <(git -C "$repo_path" branch -r --format='%(refname:short)' 2>/dev/null | sort)
+    done < <(git -c safe.directory='*' -C "$repo_path" branch -r --format='%(refname:short)' 2>/dev/null | sort)
 
     local cur_up cur_up_tag=""
-    cur_up="$(git -C "$repo_path" rev-parse --abbrev-ref "${cur_br}@{upstream}" 2>/dev/null || true)"
+    cur_up="$(git -c safe.directory='*' -C "$repo_path" rev-parse --abbrev-ref "${cur_br}@{upstream}" 2>/dev/null || true)"
     if [[ -n "$cur_up" ]]; then
         cur_up_tag=" ${C_DIM}(跟踪 ${cur_up})${C_RESET}"
     elif [[ -n "${remote_by_short[$cur_br]:-}" ]]; then
@@ -224,7 +229,7 @@ select_or_switch_branch() {
         local lfs_env=""
         [[ "$is_lfs" == "1" ]] && lfs_env="GIT_LFS_SKIP_SMUDGE=1 "
         local esc_target=""
-        if git -C "$repo_path" show-ref --verify --quiet "refs/remotes/${target}"; then
+        if git -c safe.directory='*' -C "$repo_path" show-ref --verify --quiet "refs/remotes/${target}"; then
             local local_name="${target#*/}"
             printf -v esc_target '%q' "$local_name"
             local esc_remote=""
@@ -248,7 +253,7 @@ select_or_switch_branch() {
 
 wizard_archive_overview() {
     local profile_safe
-    profile_safe="$(printf '%s' "$PROFILE_NAME" | tr -c 'A-Za-z0-9._-' '_')"
+    profile_safe="$(printf '%s' "${PROFILE_ARCHIVE_KEY:-$PROFILE_NAME}" | tr -c 'A-Za-z0-9._-' '_')"
     local rel_base="${RELEASE_OUT_DIR}/${profile_safe}"
     local probe_dir="$RELEASE_OUT_DIR"
     while [[ ! -d "$probe_dir" && "$probe_dir" != "/" ]]; do

@@ -104,13 +104,22 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_json(self) -> Dict[str, Any]:
-        cl = int(self.headers.get("Content-Length") or "0")
-        if cl <= 0:
+        raw_cl = (self.headers.get("Content-Length") or "0").strip()
+        try:
+            cl = int(raw_cl)
+        except ValueError:
+            raise ValueError("非法的 Content-Length 请求头")
+        if cl < 0:
+            raise ValueError("非法的 Content-Length 请求头")
+        if cl == 0:
             return {}
         if cl > MAX_JSON_BODY:
             raise ValueError("请求体过大")
         raw = self.rfile.read(cl)
-        data = json.loads(raw.decode("utf-8"))
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise ValueError("请求体不是合法的 UTF-8 JSON")
         if not isinstance(data, dict):
             raise ValueError("JSON 请求体必须为对象")
         return data

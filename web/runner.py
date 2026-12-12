@@ -422,6 +422,17 @@ class JobManager:
                 job.diff_summary = rec.get("diff_summary")
                 self._jobs[jid] = job
                 self._history_order.append(jid)
+            # Compact oversized jobs.jsonl on startup to keep latest 200 unique jobs
+            if len(order) > 200:
+                compact_lines = []
+                for jid in order[-200:]:
+                    s = dict(records[jid])
+                    s.pop("pending_prompt", None)
+                    compact_lines.append(json.dumps(s, ensure_ascii=False) + "\n")
+                tmp_hist = self.history_file.with_suffix(".jsonl.tmp")
+                tmp_hist.write_text("".join(compact_lines), encoding="utf-8")
+                os.replace(str(tmp_hist), str(self.history_file))
+                chown_to_invoker(self.history_file)
         except Exception:
             pass
 

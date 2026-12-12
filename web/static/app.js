@@ -16,6 +16,7 @@
     configs: [],
     selectedConfigKey: null,
     editingProfileId: null,
+    profileDetailSeq: 0,
     dashboardTimer: null,
   };
 
@@ -255,14 +256,14 @@
   });
 
   // ---- Navigation ----
-  function switchView(name) {
+  async function switchView(name, opts = {}) {
     document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
     document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
-    if (name === 'dashboard') loadDashboard();
-    if (name === 'wizard') initWizard();
-    if (name === 'jobs') loadJobs();
-    if (name === 'archives') loadArchives();
-    if (name === 'configs') loadConfigsAndAdmin();
+    if (name === 'dashboard') await loadDashboard();
+    if (name === 'wizard') await initWizard(opts.profileId || '');
+    if (name === 'jobs') await loadJobs(opts.jobId || '');
+    if (name === 'archives') await loadArchives();
+    if (name === 'configs') await loadConfigsAndAdmin();
   }
 
   document.querySelectorAll('.nav-item').forEach((btn) => {
@@ -409,18 +410,11 @@
   }
 
   window._selectProfileForWizard = (profileId) => {
-    switchView('wizard');
-    setTimeout(() => {
-      if ($('wiz-profile').value !== profileId) {
-        $('wiz-profile').value = profileId;
-      }
-      loadWizardProfileDetail(profileId);
-    }, 50);
+    switchView('wizard', { profileId });
   };
 
   window._openJob = (jobId) => {
-    switchView('jobs');
-    setTimeout(() => selectJob(jobId), 80);
+    switchView('jobs', { jobId });
   };
 
   // ---- Account-Bound Preferences & New Profile ----
@@ -581,6 +575,11 @@
     $('np-submit-btn').textContent = '创建并进入向导';
     $('np-delete-btn').classList.add('hidden');
 
+    const isAdmin = Boolean(state.user && state.user.role === 'admin');
+    $('np-sdk-user').readOnly = !isAdmin;
+    $('np-cmd-pre').readOnly = !isAdmin;
+    $('np-cmd-post').readOnly = !isAdmin;
+
     $('np-chip').value = 'rk3588';
     $('np-visibility').value = 'public';
     $('np-cmd-uboot').value = './build.sh uboot';
@@ -616,6 +615,11 @@
       $('np-name-label').textContent = 'Profile 显示名称 * (PROFILE_NAME)';
       $('np-submit-btn').textContent = '保存修改';
       $('np-delete-btn').classList.remove('hidden');
+
+      const isAdmin = Boolean(state.user && state.user.role === 'admin');
+      $('np-sdk-user').readOnly = !isAdmin;
+      $('np-cmd-pre').readOnly = !isAdmin;
+      $('np-cmd-post').readOnly = !isAdmin;
 
       $('np-name').value = p.PROFILE_NAME || '';
       $('np-chip').value = p.CHIP_FAMILY || '';
@@ -817,7 +821,7 @@
     $('wiz-error').classList.add('hidden');
   }
 
-  async function initWizard() {
+  async function initWizard(preferredProfileId = '') {
     const d = await api('/api/profiles');
     state.profiles = d.profiles || [];
     const sel = $('wiz-profile');
@@ -849,7 +853,9 @@
       const ownerTag = p.owner ? ` [${p.owner}]` : '';
       return `<option value="${escHtml(p.id)}">${tag}${escHtml(p.PROFILE_NAME)}${escHtml(ownerTag)} — ${escHtml(p.PROFILE_DESC || p.file_name)}</option>`;
     }).join('');
-    if (prev && state.profiles.some((p) => p.id === prev)) {
+    if (preferredProfileId && state.profiles.some((p) => p.id === preferredProfileId)) {
+      sel.value = preferredProfileId;
+    } else if (prev && state.profiles.some((p) => p.id === prev)) {
       sel.value = prev;
     } else if (prefProf && state.profiles.some((p) => p.id === prefProf)) {
       sel.value = prefProf;
@@ -917,8 +923,10 @@
 
   async function loadWizardProfileDetail(profileId) {
     resetWizardSafetyCheckboxes();
+    const seq = ++state.profileDetailSeq;
     try {
       const detail = await api(`/api/profiles/${encodeURIComponent(profileId)}/detail`);
+      if (seq !== state.profileDetailSeq) return;
       state.currentProfileDetail = detail;
       const p = detail.profile;
       const kg = detail.kernel_git;
@@ -1339,13 +1347,15 @@
   $('btn-start-build').addEventListener('click', () => submitBuild(false));
 
   // ---- Jobs & Real-Time SSE Terminal ----
-  async function loadJobs() {
+  async function loadJobs(preferredJobId = '') {
     try {
       const res = await api('/api/jobs?limit=60');
       state.jobs = res.jobs || [];
       updateNavBadges(state.jobs);
       renderJobsList();
-      if (!state.selectedJobId && state.jobs.length) {
+      if (preferredJobId && state.jobs.some((j) => j.id === preferredJobId)) {
+        selectJob(preferredJobId);
+      } else if (!state.selectedJobId && state.jobs.length) {
         selectJob(state.jobs[0].id);
       }
     } catch (err) {
@@ -1739,13 +1749,22 @@
       $('cfg-cur-title').textContent = key;
       $('cfg-cur-path').textContent = res.path || '';
       $('cfg-textarea').value = res.content || '';
-      const canWrite = Boolean(res.writable);
+      const canWriteText = Boolean(res.writable);
       const isProfileFile = key.startsWith('profile:');
-      $('cfg-textarea').readOnly = !canWrite;
-      $('btn-save-cfg').classList.toggle('hidden', !canWrite);
-      $('btn-gui-edit-cfg').classList.toggle('hidden', !(canWrite && isProfileFile));
-      $('btn-del-profile-cfg').classList.toggle('hidden', !(canWrite && isProfileFile));
-      $('cfg-readonly-tip').classList.toggle('hidden', canWrite);
+      const canGuiEdit = isProfileFile ? Boolean(res.can_gui_edit) : false;
+      $('cfg-textarea').readOnly = !canWriteText;
+      $('btn-save-cfg').classList.toggle('hidden', !canWriteText);
+      $('btn-gui-edit-cfg').classList.toggle('hidden', !canGuiEdit);
+      $('btn-del-profile-cfg').classList.toggle('hidden', !canGuiEdit);
+      const tipEl = $('cfg-readonly-tip');
+      if (!canWriteText) {
+        tipEl.textContent = canGuiEdit
+          ? '原始 Bash 源码编辑仅限管理员；您可点击右上角“GUI 表单编辑”安全修改此 Profile。'
+          : '当前为只读模式（仅管理员或对应创建者可修改）。';
+        tipEl.classList.remove('hidden');
+      } else {
+        tipEl.classList.add('hidden');
+      }
     } catch (err) {
       showToast(err.message, 'err');
     }

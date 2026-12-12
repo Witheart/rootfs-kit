@@ -159,11 +159,9 @@ unset IFS
 
 python3 -c "$2"
 '''
-    proc = subprocess.run(
+    proc = run_as_user(
+        _default_sdk_user(),
         ["bash", "-c", bash_code, "_", str(profile_path), helper_py],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
         timeout=10,
     )
     if proc.returncode != 0:
@@ -589,14 +587,29 @@ class Inspector:
         profile_name: str,
         owner: str,
         existing: Optional[Dict[str, Any]] = None,
+        is_admin: bool = True,
     ) -> Tuple[str, str]:
         """Render a complete, bash-safe Profile .local.conf and return (content, rootfs_repo)."""
         ex = existing or {}
 
+        def _check_single_line(val: str, label: str) -> str:
+            if any(c in val for c in ("\n", "\r", "\x00")):
+                raise ValueError(f"字段 {label} 不允许包含换行或空字节")
+            return val
+
         def _s(key: str, ex_key: str, default: str = "") -> str:
             if key in params and params[key] is not None:
-                return str(params[key]).strip()
-            return str(ex.get(ex_key, default) or default).strip()
+                return _check_single_line(str(params[key]).strip(), key)
+            return _check_single_line(str(ex.get(ex_key, default) or default).strip(), ex_key)
+
+        def _check_safe_build_cmd(cmd: str, label: str) -> str:
+            if not cmd:
+                return ""
+            if is_admin:
+                return cmd
+            if any(tok in cmd for tok in (";", "&", "|", "`", "$(", "${", ">", "<", "(", ")")):
+                raise PermissionError(f"非管理员账号不允许在 {label} 中使用 shell 组合/注入元字符（仅允许简单编译命令如 ./build.sh kernel）")
+            return cmd
 
         def _b_int(key: str, ex_key: str, default: int = 0) -> int:
             if key in params and params[key] is not None:
@@ -626,11 +639,14 @@ class Inspector:
                     ln = ln.strip()
                     if not ln or ln.startswith("#"):
                         continue
+                    if any(tok in ln for tok in ("\x00", "$(", "`")):
+                        raise ValueError(f"{key} 规则中不允许包含命令替换字符")
                     cleaned.append(ln)
                 return cleaned
             return list(ex.get(ex_key, []) or [])
 
         def _q(val: str) -> str:
+            _check_single_line(val, "value")
             escaped = val.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
             return f'"{escaped}"'
 
@@ -641,7 +657,7 @@ class Inspector:
         desc = _s("desc", "PROFILE_DESC", f"{profile_name} SDK 配置")
         chip = _s("chip_family", "CHIP_FAMILY", "rk3588")
         sdk_dir = _s("sdk_dir", "SDK_DIR", "")
-        sdk_user = _s("sdk_user", "SDK_USER", "")
+        sdk_user = _s("sdk_user", "SDK_USER", "") if is_admin else str(ex.get("SDK_USER", "") or "").strip()
         rootfs_repo = _s("rootfs_repo", "ROOTFS_REPO", "")
         sdk_rootfs_out = _s("sdk_rootfs_out", "SDK_ROOTFS_OUT", "")
         sdk_kgit = _s("sdk_kernel_git_dir", "SDK_KERNEL_GIT_DIR", "")
@@ -649,12 +665,12 @@ class Inspector:
         exp_kbranch = _s("expected_kernel_branch", "SDK_EXPECTED_KERNEL_BRANCH", "")
         exp_rbranch = _s("expected_repo_branch", "ROOTFS_EXPECTED_BRANCH", "")
 
-        cmd_pre = _s("cmd_pre_build", "SDK_PRE_BUILD_CMD", "")
-        cmd_uboot = _s("cmd_uboot", "SDK_BUILD_UBOOT_CMD", "./build.sh uboot")
-        cmd_kernel = _s("cmd_kernel", "SDK_BUILD_KERNEL_CMD", "./build.sh kernel")
-        cmd_firmware = _s("cmd_firmware", "SDK_BUILD_FIRMWARE_CMD", "./build.sh firmware")
-        cmd_updateimg = _s("cmd_updateimg", "SDK_BUILD_UPDATEIMG_CMD", "./build.sh updateimg")
-        cmd_post = _s("cmd_post_updateimg", "SDK_POST_UPDATEIMG_CMD", "")
+        cmd_pre = _s("cmd_pre_build", "SDK_PRE_BUILD_CMD", "") if is_admin else str(ex.get("SDK_PRE_BUILD_CMD", "") or "").strip()
+        cmd_uboot = _check_safe_build_cmd(_s("cmd_uboot", "SDK_BUILD_UBOOT_CMD", "./build.sh uboot"), "SDK_BUILD_UBOOT_CMD")
+        cmd_kernel = _check_safe_build_cmd(_s("cmd_kernel", "SDK_BUILD_KERNEL_CMD", "./build.sh kernel"), "SDK_BUILD_KERNEL_CMD")
+        cmd_firmware = _check_safe_build_cmd(_s("cmd_firmware", "SDK_BUILD_FIRMWARE_CMD", "./build.sh firmware"), "SDK_BUILD_FIRMWARE_CMD")
+        cmd_updateimg = _check_safe_build_cmd(_s("cmd_updateimg", "SDK_BUILD_UPDATEIMG_CMD", "./build.sh updateimg"), "SDK_BUILD_UPDATEIMG_CMD")
+        cmd_post = _s("cmd_post_updateimg", "SDK_POST_UPDATEIMG_CMD", "") if is_admin else str(ex.get("SDK_POST_UPDATEIMG_CMD", "") or "").strip()
 
         ko_branch_map = _lines("ko_sync_branch_map", "KO_SYNC_BRANCH_MAP")
         ko_map = _lines("ko_sync_map", "KO_SYNC_MAP")
@@ -758,8 +774,14 @@ class Inspector:
             if existing.get("owner") == owner and existing.get("PROFILE_NAME") == clean:
                 raise ValueError(f"您已创建过同名 Profile ({clean})，请更换名称或直接编辑已有配置")
 
-        content, rootfs_repo = self._render_profile_content(params, profile_name=clean, owner=owner, existing=None)
-        self.write_config_file(f"profile:{fname}", content, user=user, allow_create=True)
+        content, rootfs_repo = self._render_profile_content(
+            params,
+            profile_name=clean,
+            owner=owner,
+            existing=None,
+            is_admin=(user.get("role") == "admin"),
+        )
+        self.write_config_file(f"profile:{fname}", content, user=user, allow_create=True, raw_text_edit=False)
         prof = self.get_profile(fname, user=user)
         refs = self.check_repo_references(rootfs_repo, viewer_username=owner, exclude_profile_id=fname) if rootfs_repo else []
         return {"profile": prof, "repo_references": refs}
@@ -787,8 +809,14 @@ class Inspector:
                 if other.get("owner") == owner and other.get("PROFILE_NAME") == profile_name:
                     raise ValueError(f"您已存在另一个同名 Profile ({profile_name})，请换一个显示名称")
 
-        content, rootfs_repo = self._render_profile_content(params, profile_name=profile_name, owner=owner, existing=existing)
-        wres = self.write_config_file(f"profile:{profile_id}", content, user=user, allow_create=False)
+        content, rootfs_repo = self._render_profile_content(
+            params,
+            profile_name=profile_name,
+            owner=owner,
+            existing=existing,
+            is_admin=(user.get("role") == "admin"),
+        )
+        wres = self.write_config_file(f"profile:{profile_id}", content, user=user, allow_create=False, raw_text_edit=False)
         prof = self.get_profile(profile_id, user=user)
         refs = self.check_repo_references(rootfs_repo, viewer_username=user["username"], exclude_profile_id=profile_id) if rootfs_repo else []
         return {"profile": prof, "repo_references": refs, "backup_path": wres.get("backup_path", "")}
@@ -1324,11 +1352,9 @@ rk_resolve_ko_entries "$3" | while IFS= read -r line; do
     printf 'ENTRY\t%s\n' "$line"
 done
 '''
-        proc = subprocess.run(
+        proc = run_as_user(
+            prof["SDK_USER"],
             ["bash", "-c", bash_code, "_", str(self.scripts_dir / "lib_ko.sh"), prof["file_path"], kver],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
             timeout=15,
         )
         res: Dict[str, Any] = {
@@ -1763,12 +1789,14 @@ done
             path = self.profiles_dir / fname
             if path.is_file():
                 prof = self.get_profile(fname, user=user)
-                writable = can_edit_profile(prof, user) if user else fname.endswith(".local.conf")
+                can_gui = can_edit_profile(prof, user) if user else fname.endswith(".local.conf")
+                writable = bool(user and user.get("role") == "admin" and can_gui) if user else fname.endswith(".local.conf")
                 content = path.read_text(encoding="utf-8", errors="replace")
             else:
-                writable = fname.endswith(".local.conf")
+                can_gui = False
+                writable = bool(user and user.get("role") == "admin" and fname.endswith(".local.conf"))
                 content = ""
-            return {"key": key, "kind": "profile", "path": str(path), "writable": writable, "exists": path.is_file(), "content": content}
+            return {"key": key, "kind": "profile", "path": str(path), "writable": writable, "can_gui_edit": can_gui, "exists": path.is_file(), "content": content}
         path, kind, _ = self._resolve_config_target(key, user=None)
         # Verify visibility on linked profile
         pid = key[len("ko_sync:"):]
@@ -1792,12 +1820,21 @@ done
         content: str,
         user: Optional[Dict[str, Any]] = None,
         allow_create: bool = False,
+        raw_text_edit: bool = True,
     ) -> Dict[str, Any]:
         path, kind, owner_user = self._resolve_config_target(key, user=user, allow_create=allow_create)
+        is_admin = (user is None) or (user.get("role") == "admin")
+        if raw_text_edit and kind == "profile" and not is_admin:
+            raise PermissionError("普通成员请使用“GUI 表单编辑”修改 Profile，原始 Bash 源码文本编辑仅限管理员")
+
         # Normalize to pure Unix LF
         norm_content = (content or "").replace("\r\n", "\n").replace("\r", "\n")
         if norm_content and not norm_content.endswith("\n"):
             norm_content += "\n"
+
+        if kind == "ko_sync" and not is_admin:
+            if re.search(r"^\s*KO_SYNC_MAP\s*=", norm_content, re.M) or "$(" in norm_content or "`" in norm_content:
+                raise PermissionError("普通成员编辑 ko_sync.conf 仅允许声明式 <源>:<目标> 或 NONE 行，不允许使用 Bash 数组或命令替换语法")
 
         # Syntax check for bash profiles or bash-array ko_sync.conf
         needs_bash_check = (kind == "profile") or bool(re.search(r"^\s*KO_SYNC_MAP\s*=", norm_content, re.M))
@@ -1806,6 +1843,7 @@ done
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     fh.write(norm_content)
+                os.chmod(tmp_check, 0o644)
                 proc = subprocess.run(["bash", "-n", tmp_check], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=5)
                 if proc.returncode != 0:
                     raise ValueError(f"配置文件 Bash 语法检查未通过:\n{proc.stderr.strip()}")

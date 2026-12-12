@@ -195,7 +195,7 @@ fi
 if [[ -z "$OUT_IMG" ]]; then
     TIMESTAMP="$(date '+%Y%m%d%H%M%S')"
     if [[ -n "$REPO_DIR" ]]; then
-        BRANCH_NAME="$(git -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "rootfs")"
+        BRANCH_NAME="$(git -c safe.directory='*' -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "rootfs")"
         BRANCH_SAFE="${BRANCH_NAME//\//_}"
         OUT_IMG="${REPO_DIR}/out/${BRANCH_SAFE}_${TIMESTAMP}.img"
     else
