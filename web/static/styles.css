@@ -1110,6 +1110,15 @@ tr:hover td { background: var(--hover-tint); }
 }
 .tour-pop-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 2px; }
 
+.arch-legend-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  border: none; background: transparent; color: inherit; font: inherit;
+  padding: 2px 6px; margin: -2px -6px; border-radius: 5px; cursor: pointer;
+  transition: background 0.15s;
+}
+.arch-legend-btn:hover { background: var(--bg-elev); color: var(--text-strong); }
+.arch-legend-btn.active { background: var(--primary-soft); color: var(--text-strong); }
+
 @media (max-width: 1024px) {
   .wiz-stepper, .review-grid, .pipe-concept-grid, .pipe-clean-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wiz-opt-cols { grid-template-columns: 1fr; }

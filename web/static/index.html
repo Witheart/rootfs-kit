@@ -715,8 +715,13 @@
       <section id="view-archives" class="view">
         <div class="view-header">
           <h2>发布归档</h2>
-          <div class="header-actions">
-            <select id="arch-profile-filter"></select>
+          <div class="header-actions" style="flex-wrap:wrap">
+            <div id="arch-kind-tabs" class="seg-toggle" role="tablist" aria-label="归档类型筛选">
+              <button type="button" class="seg-btn active" data-kind="all">全部</button>
+              <button type="button" class="seg-btn" data-kind="release">正式归档</button>
+              <button type="button" class="seg-btn" data-kind="backup">覆盖前备份</button>
+            </div>
+            <select id="arch-profile-filter" style="width:auto;min-width:170px"></select>
             <button id="btn-refresh-archives" class="btn btn-secondary btn-sm">刷新</button>
           </div>
         </div>

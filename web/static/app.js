@@ -30,6 +30,8 @@
     origTitle: document.title,
     origFaviconHref: '',
     tourBootedForUser: '',
+    archivesItems: [],
+    archiveKindFilter: 'all', // 'all' | 'release' | 'backup'
   };
 
   const $ = (id) => document.getElementById(id);
@@ -3261,6 +3263,32 @@
   }
 
   // ---- Archives ----
+  function updateArchiveKindTabs(items) {
+    const allCnt = items.length;
+    const bakCnt = items.filter((a) => a.is_backup).length;
+    const relCnt = allCnt - bakCnt;
+    document.querySelectorAll('#arch-kind-tabs .seg-btn').forEach((btn) => {
+      const k = btn.dataset.kind;
+      btn.classList.toggle('active', k === state.archiveKindFilter);
+      if (k === 'all') btn.textContent = `全部 (${allCnt})`;
+      else if (k === 'release') btn.textContent = `正式归档 (${relCnt})`;
+      else if (k === 'backup') btn.textContent = `覆盖前备份 (${bakCnt})`;
+    });
+    document.querySelectorAll('.arch-legend-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.kind === state.archiveKindFilter);
+    });
+  }
+
+  function setArchiveKindFilter(kind) {
+    state.archiveKindFilter = (kind === 'release' || kind === 'backup') ? kind : 'all';
+    renderArchivesList();
+  }
+  window._setArchiveKindFilter = (kind) => setArchiveKindFilter(kind);
+
+  document.querySelectorAll('#arch-kind-tabs .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => setArchiveKindFilter(btn.dataset.kind));
+  });
+
   async function loadArchives() {
     try {
       if (!state.profiles.length) {
@@ -3278,6 +3306,7 @@
       const q = sel.value ? `?profile=${encodeURIComponent(sel.value)}` : '';
       const res = await api(`/api/archives${q}`);
       const items = res.archives || [];
+      state.archivesItems = items;
       const sum = res.summary || null;
       const dash = $('archives-dashboard');
       if (sum && sum.total_count > 0) {
@@ -3320,8 +3349,8 @@
               <div class="arch-stack-bak" style="width:${bakPct}%"></div>
             </div>
             <div class="arch-legend">
-              <span><i class="arch-dot rel"></i>正式发布 ${sum.release_count} 份 · ${formatBytes(sum.release_bytes)}</span>
-              <span><i class="arch-dot bak"></i>覆盖前备份 ${sum.backup_count} 份 · ${formatBytes(sum.backup_bytes)}</span>
+              <button type="button" class="arch-legend-btn" data-kind="release" onclick="window._setArchiveKindFilter('release')" title="点击仅查看正式归档"><i class="arch-dot rel"></i>正式归档 ${sum.release_count} 份 · ${formatBytes(sum.release_bytes)}</button>
+              <button type="button" class="arch-legend-btn" data-kind="backup" onclick="window._setArchiveKindFilter('backup')" title="点击仅查看覆盖前备份"><i class="arch-dot bak"></i>覆盖前备份 ${sum.backup_count} 份 · ${formatBytes(sum.backup_bytes)}</button>
             </div>
           </div>
           <div class="arch-stat-card">
@@ -3343,12 +3372,31 @@
         dash.classList.add('hidden');
       }
 
-      const wrap = $('archives-list');
-      if (!items.length) {
-        wrap.innerHTML = '<div class="card"><div class="card-body muted">当前未发现发布归档记录。</div></div>';
-        return;
-      }
-      wrap.innerHTML = items.map((a) => {
+      renderArchivesList();
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  function renderArchivesList() {
+    const allItems = state.archivesItems || [];
+    updateArchiveKindTabs(allItems);
+    const items = allItems.filter((a) => {
+      if (state.archiveKindFilter === 'release') return !a.is_backup;
+      if (state.archiveKindFilter === 'backup') return Boolean(a.is_backup);
+      return true;
+    });
+    const wrap = $('archives-list');
+    if (!items.length) {
+      const emptyMsg = !allItems.length
+        ? '当前未发现发布归档记录。'
+        : (state.archiveKindFilter === 'release'
+          ? '当前筛选下没有正式归档记录（可切换到「覆盖前备份」或「全部」查看）。'
+          : '当前筛选下没有覆盖前备份 (pre_backup) 记录（可切换到「正式归档」或「全部」查看）。');
+      wrap.innerHTML = `<div class="card"><div class="card-body muted">${emptyMsg}</div></div>`;
+      return;
+    }
+    wrap.innerHTML = items.map((a) => {
         const opParam = a.operator ? `&operator=${encodeURIComponent(a.operator)}` : '';
         const winPath = a.smb_path || '';
         const latestWinPath = a.latest_smb_path || '';
@@ -3388,7 +3436,7 @@
             </div>
             <div class="inline-action" style="gap:8px">
               <span class="small mono muted">总计 ${formatBytes(a.total_bytes)}</span>
-              ${a.can_delete ? `<button type="button" class="btn btn-danger btn-xs" onclick="window._deleteArchive('${escJsAttr(a.profile_safe)}','${escJsAttr(a.release)}','${escJsAttr(formatBytes(a.total_bytes))}','${escJsAttr(a.operator || '')}')">删除归档</button>` : ''}
+              ${a.can_delete ? `<button type="button" class="btn btn-danger btn-xs" onclick="window._deleteArchive('${escJsAttr(a.profile_safe)}','${escJsAttr(a.release)}','${escJsAttr(formatBytes(a.total_bytes))}','${escJsAttr(a.operator || '')}')">${a.is_backup ? '删除备份' : '删除归档'}</button>` : ''}
             </div>
           </div>
           ${pathBarHtml}
@@ -3416,9 +3464,6 @@
           </div>
         </div>`;
       }).join('');
-    } catch (err) {
-      showToast(err.message, 'err');
-    }
   }
 
   function isPreviewableArchiveFile(name, sizeBytes) {
