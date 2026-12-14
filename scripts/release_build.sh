@@ -1688,7 +1688,7 @@ archive_release_artifacts() {
     } > "${arch_dir}/release_meta.env"
 
     if [[ ${#archived_files[@]} -gt 0 ]]; then
-        ( cd "$arch_dir" && sha256sum "${archived_files[@]}" > SHA256SUMS )
+        ( cd "$arch_dir" && md5sum "${archived_files[@]}" > MD5SUMS )
     fi
 
     ln -sfn "$RUN_STAMP" "${profile_rel_dir}/latest"

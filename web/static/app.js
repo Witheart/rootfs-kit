@@ -3483,11 +3483,11 @@
                   <div>
                     ${titleHtml}
                     <span class="small muted"> · ${formatBytes(f.size_bytes)}</span>
-                    ${f.sha256 ? `<div class="small mono muted">SHA256: ${escHtml(f.sha256)}</div>` : ''}
+                    ${f.md5 ? `<div class="small mono muted">MD5: ${escHtml(f.md5)}</div>` : (f.sha256 ? `<div class="small mono muted">SHA256: ${escHtml(f.sha256)}</div>` : '')}
                   </div>
                   <div class="header-actions">
                     ${canPreview ? `<button type="button" class="btn btn-secondary btn-xs" onclick="window._previewArchiveFile('${escJsAttr(dlUrl)}','${escJsAttr(f.name)}','${escJsAttr(`${a.profile_name} / ${a.release} · ${formatBytes(f.size_bytes)}`)}')">查看</button>` : ''}
-                    ${f.sha256 ? `<button class="btn btn-ghost btn-xs" onclick="window._copyText('${escJsAttr(f.sha256)}','已复制 SHA-256')">复制 SHA256</button>` : ''}
+                    ${f.md5 ? `<button type="button" class="btn btn-ghost btn-xs" onclick="window._copyText('${escJsAttr(f.md5)}','已复制 MD5')">复制 MD5</button>` : (f.sha256 ? `<button type="button" class="btn btn-ghost btn-xs" onclick="window._copyText('${escJsAttr(f.sha256)}','已复制 SHA-256')">复制 SHA256</button>` : '')}
                     <a class="btn btn-primary btn-xs" href="${dlUrl}" download="${escHtml(f.name)}">下载文件</a>
                   </div>
                 </div>`;
@@ -3500,7 +3500,7 @@
   function isPreviewableArchiveFile(name, sizeBytes) {
     if (sizeBytes > 5 * 1024 * 1024) return false;
     const base = String(name || '');
-    if (base === 'SHA256SUMS' || base === 'MANIFEST') return true;
+    if (base === 'MD5SUMS' || base === 'SHA256SUMS' || base === 'MANIFEST') return true;
     return /\.(txt|env|log|conf|list|tsv|md|json|yaml|yml|sh)$/i.test(base);
   }
 
@@ -4734,6 +4734,7 @@
     refsData: null,      // last /api/smb/suggest-names response
     refsLoadedFor: '',
     userEditedName: false,
+    md5Cache: {},        // filename -> md5 hex
   };
 
   function spShowError(msg) {
@@ -4779,18 +4780,57 @@
     return body;
   }
 
+  function spGetCurrentSourceMd5() {
+    const srcFile = $('sp-source-file').value;
+    if (!srcFile) return '';
+    if (spState.md5Cache[srcFile]) return spState.md5Cache[srcFile];
+    const fobj = ((spState.archive && spState.archive.files) || []).find((f) => f.name === srcFile);
+    return (fobj && fobj.md5) || '';
+  }
+
   function spBuildChangelogPreviewText() {
     const k = ($('sp-kernel-notes').value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
     const r = ($('sp-rootfs-notes').value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
-    if (k && r) return `【Kernel 修改】\n${k}\n\n【Rootfs 修改】\n${r}`;
-    if (k) return `【Kernel 修改】\n${k}`;
-    if (r) return r;
-    return '(未填写发布日志内容，发布时将跳过日志上传)';
+    const incMd5 = $('sp-include-md5').checked;
+    const remoteName = $('sp-remote-name').value.trim();
+    const md5Val = spGetCurrentSourceMd5();
+    const blocks = [];
+    if (k && r) {
+      blocks.push(`【Kernel 修改】\n${k}`);
+      blocks.push(`【Rootfs 修改】\n${r}`);
+    } else if (k) {
+      blocks.push(`【Kernel 修改】\n${k}`);
+    } else if (r) {
+      blocks.push(r);
+    }
+    if (incMd5) {
+      const md5Display = md5Val || '(发布时将自动计算并写入该镜像的 MD5)';
+      if (remoteName) {
+        blocks.push(`【镜像校验】\n文件：${remoteName}\nMD5：${md5Display}`);
+      } else {
+        blocks.push(`【镜像校验】\nMD5：${md5Display}`);
+      }
+    }
+    if (!blocks.length) return '(未填写发布日志内容，发布时将跳过日志上传)';
+    return blocks.join('\n\n');
   }
 
   function spRenderChangelogPreview() {
     const inc = $('sp-include-changelog').checked;
+    const incMd5 = $('sp-include-md5').checked;
     $('sp-changelog-fields').classList.toggle('hidden', !inc);
+    $('sp-md5-strip').classList.toggle('hidden', !inc || !incMd5);
+    const md5Val = spGetCurrentSourceMd5();
+    const calcBtn = $('sp-calc-md5-btn');
+    if (inc && incMd5) {
+      if (md5Val) {
+        $('sp-md5-status').textContent = `✓ 已读取镜像 MD5: ${md5Val}`;
+        calcBtn.classList.add('hidden');
+      } else {
+        $('sp-md5-status').textContent = 'ℹ 当前旧归档尚未生成 MD5SUMS，发布时将自动计算并写入（也可点击右侧提前计算预览）';
+        calcBtn.classList.remove('hidden');
+      }
+    }
     const fn = ($('sp-changelog-name').value || '更新日志.txt').trim() || '更新日志.txt';
     $('sp-preview-fname').textContent = fn;
     $('sp-changelog-preview').textContent = spBuildChangelogPreviewText();
@@ -5150,6 +5190,7 @@
     spState.refsData = null;
     spState.refsLoadedFor = '';
     spState.userEditedName = false;
+    spState.md5Cache = {};
     spShowError('');
 
     $('sp-modal-title').textContent = `发布归档：${archive.profile_name} / ${archive.release}`;
@@ -5178,8 +5219,8 @@
     const defPrimary = selList.find((f) => f.name === 'update.img') || selList[0];
     if (defPrimary) srcSel.value = defPrimary.name;
 
-    // Extra optional files (e.g. rootfs.ext4, SHA256SUMS)
-    const extras = files.filter((f) => f.name !== (defPrimary && defPrimary.name) && /^(rootfs\.ext4|SHA256SUMS|buildinfo_entry\.txt)$/i.test(f.name));
+    // Extra optional files (e.g. rootfs.ext4, MD5SUMS)
+    const extras = files.filter((f) => f.name !== (defPrimary && defPrimary.name) && /^(rootfs\.ext4|MD5SUMS|SHA256SUMS|buildinfo_entry\.txt)$/i.test(f.name));
     const exWrap = $('sp-extra-files-wrap');
     if (extras.length) {
       $('sp-extra-files').innerHTML = extras.map((f) => `
@@ -5202,6 +5243,7 @@
 
     // Step 3 changelog defaults: Kernel blank, Rootfs prefilled from archive commit_message
     $('sp-include-changelog').checked = true;
+    $('sp-include-md5').checked = true;
     $('sp-changelog-name').value = '更新日志.txt';
     $('sp-kernel-ref').textContent = archive.kernel_branch
       ? `参考分支: ${archive.kernel_branch}${archive.kernel_commit ? ` @ ${archive.kernel_commit}` : ''}`
@@ -5289,10 +5331,27 @@
     spState.userEditedName = true;
     spCheckConflicts();
   });
-  ['sp-include-changelog', 'sp-changelog-name', 'sp-kernel-notes', 'sp-rootfs-notes'].forEach((id) => {
+  ['sp-include-changelog', 'sp-include-md5', 'sp-changelog-name', 'sp-kernel-notes', 'sp-rootfs-notes', 'sp-source-file'].forEach((id) => {
     $(id).addEventListener('input', spRenderChangelogPreview);
     $(id).addEventListener('change', spRenderChangelogPreview);
   });
+  $('sp-calc-md5-btn').addEventListener('click', () => withBusyButton($('sp-calc-md5-btn'), '计算 MD5 中...', async () => {
+    const a = spState.archive;
+    const srcFile = $('sp-source-file').value;
+    if (!a || !srcFile) return;
+    spShowError('');
+    try {
+      const opParam = a.operator ? `&operator=${encodeURIComponent(a.operator)}` : '';
+      const res = await api(`/api/archives/md5?profile=${encodeURIComponent(a.profile_safe)}&release=${encodeURIComponent(a.release)}&file=${encodeURIComponent(srcFile)}${opParam}`);
+      spState.md5Cache[srcFile] = res.md5 || '';
+      const fobj = (a.files || []).find((f) => f.name === srcFile);
+      if (fobj && res.md5) fobj.md5 = res.md5;
+      spRenderChangelogPreview();
+      showToast(`已计算并缓存 MD5: ${res.md5}`);
+    } catch (err) {
+      spShowError(err.message);
+    }
+  }));
   document.querySelectorAll('#sp-stepper .sp-step-btn').forEach((btn) => {
     btn.addEventListener('click', () => spSetStep(Number(btn.dataset.step)));
   });
@@ -5322,6 +5381,7 @@
           target_unc: targetUnc,
           remote_image_name: remoteName,
           include_changelog: $('sp-include-changelog').checked,
+          include_md5: $('sp-include-md5').checked,
           changelog_filename: ($('sp-changelog-name').value || '更新日志.txt').trim() || '更新日志.txt',
           kernel_notes: $('sp-kernel-notes').value,
           rootfs_notes: $('sp-rootfs-notes').value,

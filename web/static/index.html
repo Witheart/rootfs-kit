@@ -1733,14 +1733,25 @@
         <!-- Step 3: 修改发布日志 -->
         <div class="sp-pane form-stack" data-step="3">
           <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-            <label class="inline-check">
-              <input type="checkbox" id="sp-include-changelog" checked />
-              <span><strong>同时生成并上传发布日志文件</strong></span>
-            </label>
+            <div class="inline-action" style="gap:16px;flex-wrap:wrap">
+              <label class="inline-check">
+                <input type="checkbox" id="sp-include-changelog" checked />
+                <span><strong>同时生成并上传发布日志文件</strong></span>
+              </label>
+              <label class="inline-check">
+                <input type="checkbox" id="sp-include-md5" checked />
+                <span>在日志中附带镜像 MD5 校验值</span>
+              </label>
+            </div>
             <div class="inline-action" style="gap:6px">
               <span class="small muted">日志文件名:</span>
               <input type="text" id="sp-changelog-name" class="mono" value="更新日志.txt" style="width:170px;padding:4px 8px;font-size:12px" />
             </div>
+          </div>
+
+          <div id="sp-md5-strip" class="small muted inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <span id="sp-md5-status" class="mono"></span>
+            <button type="button" id="sp-calc-md5-btn" class="btn btn-secondary btn-xs hidden">立即计算 MD5 预览</button>
           </div>
 
           <div id="sp-changelog-fields" class="form-stack">

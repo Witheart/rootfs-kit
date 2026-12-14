@@ -1118,6 +1118,7 @@ class JobManager:
         kernel_notes = str(params.get("kernel_notes") or "")
         rootfs_notes = str(params.get("rootfs_notes") or "")
         include_changelog = bool(params.get("include_changelog", True))
+        include_md5 = bool(params.get("include_md5", True))
         extra_files_req = params.get("extra_files") if isinstance(params.get("extra_files"), list) else []
         overwrite = bool(params.get("overwrite", False))
 
@@ -1151,8 +1152,7 @@ class JobManager:
             )
             extra_resolved.append((ep, smb_client._validate_segment(ef_name)))
 
-        changelog_text = smb_client.format_changelog_text(kernel_notes, rootfs_notes) if include_changelog else ""
-        if include_changelog and not changelog_text.strip():
+        if include_changelog and not (kernel_notes.strip() or rootfs_notes.strip() or include_md5):
             include_changelog = False
 
         # Find profile display info
@@ -1209,8 +1209,15 @@ class JobManager:
             "remote_image_name": remote_image_name,
             "extra_resolved": extra_resolved,
             "include_changelog": include_changelog,
+            "include_md5": include_md5,
             "changelog_filename": changelog_filename,
-            "changelog_text": changelog_text,
+            "kernel_notes": kernel_notes,
+            "rootfs_notes": rootfs_notes,
+            "archive_profile_safe": profile_safe,
+            "archive_release": release,
+            "archive_source_file": source_file,
+            "archive_operator": archive_operator,
+            "archive_user": user,
             "overwrite": overwrite,
             "smb_username": smb_username,
             "smb_password": smb_password,
@@ -1244,8 +1251,10 @@ class JobManager:
                 remote_image_name: str = cfg["remote_image_name"]
                 extra_resolved: List[Tuple[Path, str]] = cfg["extra_resolved"]
                 include_changelog: bool = cfg["include_changelog"]
+                include_md5: bool = bool(cfg.get("include_md5", True))
                 changelog_filename: str = cfg["changelog_filename"]
-                changelog_text: str = cfg["changelog_text"]
+                kernel_notes: str = cfg.get("kernel_notes", "")
+                rootfs_notes: str = cfg.get("rootfs_notes", "")
                 overwrite: bool = cfg["overwrite"]
 
                 emit(
@@ -1338,30 +1347,52 @@ class JobManager:
                     uploaded_files.append(res_ex)
                     emit(f"  ✓ 附加文件完成: {rn} ({res_ex['size_bytes']} bytes)\n")
 
-                # 4. Generate & upload changelog
+                # 4. Generate & upload changelog (with optional MD5 checksum)
                 set_stage("smb_upload_log")
                 actual_cl_name = ""
-                if include_changelog and changelog_text.strip():
-                    emit(f"\n==> [4/5] 生成并上传发布日志: {changelog_filename} ...\n")
-                    tmp_dir = Path(tempfile.mkdtemp(prefix="rk_smb_log_", dir="/tmp"))
-                    cl_file = tmp_dir / changelog_filename
-                    cl_file.write_bytes(changelog_text.encode("utf-8"))
-                    res_cl = smb_client.upload_file_with_progress(
-                        server=server,
-                        share=share,
-                        rel_parts=rel_parts,
-                        local_file=cl_file,
-                        remote_name=changelog_filename,
-                        username=smb_user,
-                        password=smb_pass,
-                        on_log=emit,
-                        cancel_check=lambda: job.cancel_requested,
+                if include_changelog:
+                    img_md5 = ""
+                    if include_md5:
+                        emit(f"\n==> [4/5] 读取/计算镜像 MD5 并生成发布日志: {changelog_filename} ...\n")
+                        img_md5, cached_md5 = self.inspector.get_or_compute_archive_md5(
+                            cfg["archive_profile_safe"],
+                            cfg["archive_release"],
+                            cfg["archive_source_file"],
+                            user=cfg["archive_user"],
+                            operator=cfg["archive_operator"],
+                            persist=True,
+                        )
+                        emit(f"  ✓ 镜像 MD5 ({'读取缓存 MD5SUMS' if cached_md5 else '实时计算并写入 MD5SUMS'}): {img_md5}\n")
+                    else:
+                        emit(f"\n==> [4/5] 生成并上传发布日志: {changelog_filename} ...\n")
+                    changelog_text = smb_client.format_changelog_text(
+                        kernel_notes,
+                        rootfs_notes,
+                        image_filename=remote_image_name,
+                        image_md5=img_md5,
                     )
-                    uploaded_files.append(res_cl)
-                    actual_cl_name = changelog_filename
-                    emit(f"  \x1b[32m✓ 更新日志已上传:\x1b[0m {changelog_filename} ({res_cl['size_bytes']} bytes)\n")
+                    if changelog_text.strip():
+                        tmp_dir = Path(tempfile.mkdtemp(prefix="rk_smb_log_", dir="/tmp"))
+                        cl_file = tmp_dir / changelog_filename
+                        cl_file.write_bytes(changelog_text.encode("utf-8"))
+                        res_cl = smb_client.upload_file_with_progress(
+                            server=server,
+                            share=share,
+                            rel_parts=rel_parts,
+                            local_file=cl_file,
+                            remote_name=changelog_filename,
+                            username=smb_user,
+                            password=smb_pass,
+                            on_log=emit,
+                            cancel_check=lambda: job.cancel_requested,
+                        )
+                        uploaded_files.append(res_cl)
+                        actual_cl_name = changelog_filename
+                        emit(f"  \x1b[32m✓ 更新日志已上传:\x1b[0m {changelog_filename} ({res_cl['size_bytes']} bytes)\n")
+                    else:
+                        emit("  ℹ 发布日志内容为空，跳过上传。\n")
                 else:
-                    emit("\n==> [4/5] 未填写发布日志，跳过更新日志上传。\n")
+                    emit("\n==> [4/5] 未启用发布日志上传，跳过此步骤。\n")
 
                 # 5. Final listing verification
                 set_stage("smb_verify")

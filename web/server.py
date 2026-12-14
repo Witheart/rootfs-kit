@@ -95,7 +95,7 @@ def build_pipeline_docs(tool_dir: Path) -> Dict[str, Any]:
             {
                 "id": "archive_release",
                 "name": "发布归档 (<操作人>/<Profile>/<时间戳>)",
-                "where": "<发布归档目录>/<操作人>/<Profile>/<YYYYMMDD_HHMMSS>/（含 update.img、SHA256SUMS、buildinfo_entry.txt、release_meta.env、build.log）及 latest 软链",
+                "where": "<发布归档目录>/<操作人>/<Profile>/<YYYYMMDD_HHMMSS>/（含 update.img、MD5SUMS、buildinfo_entry.txt、release_meta.env、build.log）及 latest 软链",
                 "when": "Step 8（update.img 成功生成之后）",
                 "purpose": "正式可交付的历史版本库：按操作人与 Profile 严格隔离，永久留存每一次成功发布的完整烧录包、校验和与元数据，可在「发布归档」页直接下载、在线看校验值或复制 Windows 共享路径。",
                 "note": "与 pre_backup 的区别：pre_backup 备份的是「本次覆盖前的旧现场」，发布归档保存的是「本次新产出的正式成品」。",
@@ -119,7 +119,7 @@ def build_pipeline_docs(tool_dir: Path) -> Dict[str, Any]:
             {"step": "Step 5", "title": "打包 rootfs.ext4", "mutates_board": False, "detail": "在 NVMe 临时盘执行 mke2fs -d 直写打包、e2fsck 体检与 resize2fs -M 紧缩，先解除旧硬链接再原子输出至 rockdev/rootfs.ext4。"},
             {"step": "Step 6", "title": "Git 本地提交", "mutates_board": False, "detail": "使用当前登录账号绑定的 Git 姓名与邮箱提交 overlay/、meta/、.gitattributes 与分支配置文件到本地数据仓。"},
             {"step": "Step 7", "title": "SDK firmware 与 update.img 整包生成", "mutates_board": False, "detail": "执行 ./build.sh firmware（含自动识别 LOGO 分区）与 ./build.sh updateimg 生成完整烧录镜像 update.img。"},
-            {"step": "Step 8", "title": "发布归档与 SHA-256 校验", "mutates_board": False, "detail": "归档 update.img、buildinfo_entry.txt、release_meta.env、SHA256SUMS 与完整构建日志至 <操作人>/<Profile>/<时间戳>/ 并更新 latest 软链。"},
+            {"step": "Step 8", "title": "发布归档与 MD5 校验", "mutates_board": False, "detail": "归档 update.img、buildinfo_entry.txt、release_meta.env、MD5SUMS 与完整构建日志至 <操作人>/<Profile>/<时间戳>/ 并更新 latest 软链。"},
             {"step": "Step 9", "title": "推送数据仓与 Git LFS 对象到远端", "mutates_board": False, "detail": "使用临时 GIT_ASKPASS（优先复用个人账户保存的 Git 凭据）推送本地提交与增量 LFS 对象到远端 origin。"},
         ],
         "cleanup_groups": [
@@ -373,7 +373,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         quoted_fname = urllib.parse.quote(fname)
 
         self.send_response(status)
-        is_text_file = inline or fname.lower().endswith((".log", ".txt", ".env", ".conf", ".list", ".tsv", ".md", ".json", ".yaml", ".yml")) or fname in ("SHA256SUMS", "MANIFEST")
+        is_text_file = inline or fname.lower().endswith((".log", ".txt", ".env", ".conf", ".list", ".tsv", ".md", ".json", ".yaml", ".yml")) or fname in ("MD5SUMS", "SHA256SUMS", "MANIFEST")
         ctype = "text/plain; charset=utf-8" if is_text_file else "application/octet-stream"
         disp = "inline" if inline else "attachment"
         self.send_header("Content-Type", ctype)
@@ -635,6 +635,17 @@ class RequestHandler(BaseHTTPRequestHandler):
                 summary = self.ctx.inspector.summarize_archives(items)
                 shares = self.ctx.inspector.get_samba_shares()
                 self._send_json(200, {"archives": items, "summary": summary, "smb_shares": shares})
+                return
+
+            if path == "/api/archives/md5":
+                pf = qs.get("profile", [""])[0]
+                rel = qs.get("release", [""])[0]
+                fname = qs.get("file", [""])[0]
+                op = qs.get("operator", [""])[0]
+                digest, cached = self.ctx.inspector.get_or_compute_archive_md5(
+                    pf, rel, fname, user=user, operator=op, persist=True
+                )
+                self._send_json(200, {"md5": digest, "cached": cached, "file": fname})
                 return
 
             if path == "/api/archives/download":

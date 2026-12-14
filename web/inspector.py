@@ -2,6 +2,7 @@
 """Read-only inspection and guarded management helpers for rootfs-kit Web UI."""
 
 import fcntl
+import hashlib
 import json
 import os
 import pwd
@@ -3072,6 +3073,13 @@ done
                     is_backup = sub.name.startswith("pre_backup_")
                     meta = self._parse_env_file(sub / "release_meta.env")
                     binfo = self._parse_env_file(sub / "buildinfo_entry.txt")
+                    md5_map: Dict[str, str] = {}
+                    md5_file = sub / "MD5SUMS"
+                    if md5_file.is_file():
+                        for ln in md5_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                            parts = ln.strip().split(None, 1)
+                            if len(parts) == 2:
+                                md5_map[parts[1].lstrip("*")] = parts[0]
                     sha_map: Dict[str, str] = {}
                     sha_file = sub / "SHA256SUMS"
                     if sha_file.is_file():
@@ -3092,6 +3100,7 @@ done
                                 "name": f.name,
                                 "size_bytes": st.st_size,
                                 "mtime": datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds"),
+                                "md5": md5_map.get(f.name, ""),
                                 "sha256": sha_map.get(f.name, ""),
                             })
                         except Exception:
@@ -3258,6 +3267,51 @@ done
                 if candidate.is_file():
                     return candidate
         raise FileNotFoundError("指定的归档文件不存在")
+
+    def get_or_compute_archive_md5(
+        self,
+        profile_safe: str,
+        release: str,
+        filename: str,
+        user: Optional[Dict[str, Any]] = None,
+        operator: str = "",
+        persist: bool = True,
+    ) -> Tuple[str, bool]:
+        """Return (md5_hex, from_cache) for an archive file, reading MD5SUMS first and caching on miss."""
+        fpath = self.resolve_archive_file(profile_safe, release, filename, user=user, operator=operator)
+        md5_file = fpath.parent / "MD5SUMS"
+        existing: Dict[str, str] = {}
+        if md5_file.is_file():
+            try:
+                for ln in md5_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                    parts = ln.strip().split(None, 1)
+                    if len(parts) == 2:
+                        existing[parts[1].lstrip("*")] = parts[0].strip().lower()
+            except Exception:
+                pass
+        if filename in existing and len(existing[filename]) == 32:
+            return existing[filename], True
+
+        h = hashlib.md5()
+        with open(fpath, "rb") as fh:
+            while True:
+                chunk = fh.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+        digest = h.hexdigest()
+
+        if persist:
+            try:
+                existing[filename] = digest
+                lines = [f"{val}  {name}\n" for name, val in sorted(existing.items())]
+                tmp = md5_file.with_name("MD5SUMS.tmp")
+                tmp.write_text("".join(lines), encoding="utf-8")
+                os.replace(str(tmp), str(md5_file))
+                chown_to_invoker(md5_file)
+            except Exception:
+                pass
+        return digest, False
 
     def delete_archive(self, profile_safe: str, release: str, user: Dict[str, Any], operator: str = "") -> Dict[str, Any]:
         for seg in (profile_safe, release):

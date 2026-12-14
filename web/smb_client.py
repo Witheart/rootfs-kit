@@ -17,7 +17,9 @@ _LS_LINE_RE = re.compile(
 )
 _BLOCKS_RE = re.compile(r"(\d+)\s+blocks\s+of\s+size\s+(\d+)\.\s+(\d+)\s+blocks\s+available")
 _SHARE_LINE_RE = re.compile(r"^\s+(.+?)\s+(Disk|Printer|IPC)\s*(.*)$")
+_DATE8_SEP_RE = re.compile(r"(?<!\d)(20\d{2})([-_.])(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])(?!\d)")
 _DATE8_RE = re.compile(r"(?<!\d)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)")
+_DATE6_SEP_RE = re.compile(r"(?<!\d)(\d{2})([-_.])(0[1-9]|1[0-2])\2(0[1-9]|[12]\d|3[01])(?!\d)")
 _DATE6_RE = re.compile(r"(?<!\d)(\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)")
 
 _IMG_EXTS = (".img", ".7z", ".zip", ".tar.gz", ".tgz", ".img.zst", ".ext4")
@@ -341,13 +343,21 @@ def mkdir_p(
 
 
 def replace_date_in_filename(filename: str, today: Optional[datetime] = None) -> str:
-    """Replace 8-digit (YYYYMMDD) or 6-digit (YYMMDD) date token in filename with today's date."""
+    """Replace date token (YYYY-MM-DD / YYYYMMDD / YY-MM-DD / YYMMDD) in filename with today's date."""
     dt = today or datetime.now()
     name = str(filename or "").strip()
     if not name:
         return ""
+    m8s = _DATE8_SEP_RE.search(name)
+    if m8s:
+        sep = m8s.group(2)
+        return _DATE8_SEP_RE.sub(dt.strftime(f"%Y{sep}%m{sep}%d"), name, count=1)
     if _DATE8_RE.search(name):
         return _DATE8_RE.sub(dt.strftime("%Y%m%d"), name, count=1)
+    m6s = _DATE6_SEP_RE.search(name)
+    if m6s:
+        sep = m6s.group(2)
+        return _DATE6_SEP_RE.sub(dt.strftime(f"%y{sep}%m{sep}%d"), name, count=1)
     if _DATE6_RE.search(name):
         return _DATE6_RE.sub(dt.strftime("%y%m%d"), name, count=1)
     # If no date found, insert -YYMMDD before extension
@@ -503,18 +513,36 @@ def inspect_publish_target_and_references(
     }
 
 
-def format_changelog_text(kernel_notes: str, rootfs_notes: str) -> str:
-    """Format release changelog with Kernel & Rootfs sections (UTF-8 + Windows CRLF)."""
+def format_changelog_text(
+    kernel_notes: str,
+    rootfs_notes: str,
+    image_filename: str = "",
+    image_md5: str = "",
+) -> str:
+    """Format release changelog with Kernel/Rootfs sections and optional image MD5 (UTF-8 + Windows CRLF)."""
     k = (kernel_notes or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     r = (rootfs_notes or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    md5_val = (image_md5 or "").strip().lower()
+    img_name = (image_filename or "").strip()
+
+    blocks: List[str] = []
     if k and r:
-        body = f"【Kernel 修改】\n{k}\n\n【Rootfs 修改】\n{r}\n"
+        blocks.append(f"【Kernel 修改】\n{k}")
+        blocks.append(f"【Rootfs 修改】\n{r}")
     elif k:
-        body = f"【Kernel 修改】\n{k}\n"
+        blocks.append(f"【Kernel 修改】\n{k}")
     elif r:
-        body = f"{r}\n"
-    else:
-        body = ""
+        blocks.append(r)
+
+    if md5_val:
+        if img_name:
+            blocks.append(f"【镜像校验】\n文件：{img_name}\nMD5：{md5_val}")
+        else:
+            blocks.append(f"【镜像校验】\nMD5：{md5_val}")
+
+    if not blocks:
+        return ""
+    body = "\n\n".join(blocks) + "\n"
     return body.replace("\n", "\r\n")
 
 
