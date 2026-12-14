@@ -918,23 +918,25 @@ fi
 validate_expected_branches "strict"
 preflight_git_repo "strict"
 
-# Mandatory version message for /etc/buildinfo (interactive fallback when attached to a TTY)
-if [[ -z "${COMMIT_MSG//[$' \t\r\n']/}" ]]; then
-    if [[ -t 0 ]]; then
-        echo ""
-        echo "请输入版本说明（将写入目标镜像 /etc/buildinfo，支持多行输入，在单独一行输入 . 结束）："
-        COMMIT_MSG=""
-        while IFS= read -r line; do
-            [[ "$line" == "." ]] && break
-            [[ -n "$line" ]] && COMMIT_MSG+="${line}"$'\n'
-        done
-        COMMIT_MSG="${COMMIT_MSG%$'\n'}"
+# Mandatory version message for /etc/buildinfo (optional in --from-git restore mode)
+if [[ $FROM_GIT -eq 0 ]]; then
+    if [[ -z "${COMMIT_MSG//[$' \t\r\n']/}" ]]; then
+        if [[ -t 0 ]]; then
+            echo ""
+            echo "请输入版本说明（将写入目标镜像 /etc/buildinfo，支持多行输入，在单独一行输入 . 结束）："
+            COMMIT_MSG=""
+            while IFS= read -r line; do
+                [[ "$line" == "." ]] && break
+                [[ -n "$line" ]] && COMMIT_MSG+="${line}"$'\n'
+            done
+            COMMIT_MSG="${COMMIT_MSG%$'\n'}"
+        fi
     fi
-fi
-if [[ -z "${COMMIT_MSG//[$' \t\r\n']/}" ]]; then
-    echo "错误: 必须显式传入版本信息以写入 /etc/buildinfo！" >&2
-    echo "请使用 -m/--msg \"<版本说明>\" 或 --msg-file <文件> 传入，或在交互终端中输入。" >&2
-    exit 1
+    if [[ -z "${COMMIT_MSG//[$' \t\r\n']/}" ]]; then
+        echo "错误: 必须显式传入版本信息以写入 /etc/buildinfo！" >&2
+        echo "请使用 -m/--msg \"<版本说明>\" 或 --msg-file <文件> 传入，或在交互终端中输入。" >&2
+        exit 1
+    fi
 fi
 
 PROFILE_SAFE="$(printf '%s' "${PROFILE_ARCHIVE_KEY:-$PROFILE_NAME}" | tr -c 'A-Za-z0-9._-' '_')"
@@ -1658,10 +1660,18 @@ archive_release_artifacts() {
         archived_files+=("$(basename "$TARGET_ROOTFS_OUT")")
     fi
 
+    local arch_commit_msg="$COMMIT_MSG"
+    if [[ -z "${arch_commit_msg//[$' \t\r\n']/}" && $FROM_GIT -eq 1 ]]; then
+        local _mr="${EFFECTIVE_REPO:-$REPO_DIR}"
+        if [[ -n "$_mr" ]] && git -c safe.directory='*' -C "$_mr" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            arch_commit_msg="$(git -c safe.directory='*' -C "$_mr" log -1 --pretty=%s 2>/dev/null || true)"
+        fi
+        [[ -z "$arch_commit_msg" ]] && arch_commit_msg="Git 离线还原${GIT_REF:+ (${GIT_REF})}"
+    fi
     {
         printf '# 发布归档构建信息 - %s\n' "$(date '+%Y-%m-%d %H:%M:%S')"
         printf 'BUILD_TIMESTAMP="%s"\n' "$(date --iso-8601=seconds)"
-        printf 'COMMIT_MESSAGE="%s"\n' "$COMMIT_MSG"
+        printf 'COMMIT_MESSAGE="%s"\n' "$arch_commit_msg"
         printf 'KERNEL_VERSION="%s"\n' "${BUILD_KVER:-unknown}"
         printf 'BUILD_MACHINE="%s"\n' "$(uname -n 2>/dev/null || echo 'build-host')"
     } > "${arch_dir}/buildinfo_entry.txt"
@@ -1845,6 +1855,10 @@ else
             run_as_sdk_user "cd '$GIT_REF_WORKTREE' && git lfs pull -I 'overlay/**' >/dev/null 2>&1 || true"
         fi
         EFFECTIVE_REPO="$GIT_REF_WORKTREE"
+        # Reset inherited HEAD base.conf variables so older legacy commits are evaluated accurately
+        BASE_IMAGE=""
+        BASE_SHA256=""
+        BASE_LABEL=""
         if [[ -f "${EFFECTIVE_REPO}/base.conf" ]]; then
             # shellcheck disable=SC1090
             source "${EFFECTIVE_REPO}/base.conf"
@@ -1852,30 +1866,64 @@ else
     fi
 
     BASE_ARG="${BASE_INPUT:-${BASE_IMAGE:-}}"
-    [[ -n "$BASE_ARG" ]] || { echo "错误: --from-git 模式需要在 ${EFFECTIVE_REPO}/base.conf 或 -b 中指定底座镜像" >&2; exit 1; }
-    if [[ -n "$BASE_INPUT" ]]; then
-        BASE_PATH="$(resolve_input_path "$BASE_ARG")"
-    else
-        if [[ "$BASE_ARG" = /* ]]; then
-            BASE_PATH="$BASE_ARG"
-        elif [[ -e "${EFFECTIVE_REPO}/${BASE_ARG}" ]]; then
-            BASE_PATH="${EFFECTIVE_REPO}/${BASE_ARG}"
+    if [[ -n "$BASE_ARG" ]]; then
+        if [[ -n "$BASE_INPUT" ]]; then
+            BASE_PATH="$(resolve_input_path "$BASE_ARG")"
         else
-            BASE_PATH="${REPO_DIR}/${BASE_ARG}"
+            if [[ "$BASE_ARG" = /* ]]; then
+                BASE_PATH="$BASE_ARG"
+            elif [[ -e "${EFFECTIVE_REPO}/${BASE_ARG}" ]]; then
+                BASE_PATH="${EFFECTIVE_REPO}/${BASE_ARG}"
+            else
+                BASE_PATH="${REPO_DIR}/${BASE_ARG}"
+            fi
         fi
+        [[ -e "$BASE_PATH" ]] || { echo "错误: 底座不存在: $BASE_PATH" >&2; exit 1; }
+        if [[ -f "${SCRIPT_DIR}/lib_lfs.sh" ]]; then
+            # shellcheck source=lib_lfs.sh
+            source "${SCRIPT_DIR}/lib_lfs.sh"
+            rk_ensure_lfs_file "$EFFECTIVE_REPO" "$BASE_PATH" "$SDK_USER"
+        fi
+        echo "[Step 2] 从数据仓 (${EFFECTIVE_REPO}${GIT_REF:+ @ ${GIT_REF}}) 还原 rootfs..."
+        BASE_DIR="$(prepare_source "$BASE_PATH" "base")"
+        rsync -aHAXx "${BASE_DIR}/" "${STAGE_DIR}/"
+        if [[ -d "${EFFECTIVE_REPO}/meta" || -d "${EFFECTIVE_REPO}/overlay" ]]; then
+            python3 "${SCRIPT_DIR}/rootfs_tool.py" apply \
+                --target "$STAGE_DIR" \
+                --repo "$EFFECTIVE_REPO"
+        else
+            echo "  ℹ 当前提交仅含底座镜像（无 overlay/meta 差异目录），跳过差异应用。"
+        fi
+    else
+        # Legacy full-archive fallback: restore historical branches/commits archived as a whole .7z/.img/.img.zst
+        LEGACY_ARCHIVE=""
+        for _cand in \
+            "${EFFECTIVE_REPO}"/*.7z \
+            "${EFFECTIVE_REPO}"/*.img.zst \
+            "${EFFECTIVE_REPO}"/*.ext4.zst \
+            "${EFFECTIVE_REPO}"/*.img \
+            "${EFFECTIVE_REPO}"/*.ext4 \
+            "${EFFECTIVE_REPO}"/base/*.7z \
+            "${EFFECTIVE_REPO}"/base/*.img.zst \
+            "${EFFECTIVE_REPO}"/base/*.img \
+            "${EFFECTIVE_REPO}"/base/*.ext4; do
+            [[ -f "$_cand" ]] || continue
+            LEGACY_ARCHIVE="$_cand"
+            break
+        done
+        if [[ -z "$LEGACY_ARCHIVE" ]]; then
+            echo "错误: --from-git 模式未找到 ${EFFECTIVE_REPO}/base.conf，也未在该提交中检测到旧版整包归档 (.7z/.img/.img.zst/.ext4)，请先建立底座或通过 -b 指定底座镜像。" >&2
+            exit 1
+        fi
+        echo "[Step 2] 未检测到 base.conf，自动兼容旧版整包归档离线还原: $(basename "$LEGACY_ARCHIVE")"
+        if [[ -f "${SCRIPT_DIR}/lib_lfs.sh" ]]; then
+            # shellcheck source=lib_lfs.sh
+            source "${SCRIPT_DIR}/lib_lfs.sh"
+            rk_ensure_lfs_file "$EFFECTIVE_REPO" "$LEGACY_ARCHIVE" "$SDK_USER"
+        fi
+        BASE_DIR="$(prepare_source "$LEGACY_ARCHIVE" "base")"
+        rsync -aHAXx "${BASE_DIR}/" "${STAGE_DIR}/"
     fi
-    [[ -e "$BASE_PATH" ]] || { echo "错误: 底座不存在: $BASE_PATH" >&2; exit 1; }
-    if [[ -f "${SCRIPT_DIR}/lib_lfs.sh" ]]; then
-        # shellcheck source=lib_lfs.sh
-        source "${SCRIPT_DIR}/lib_lfs.sh"
-        rk_ensure_lfs_file "$EFFECTIVE_REPO" "$BASE_PATH" "$SDK_USER"
-    fi
-    echo "[Step 2] 从数据仓 (${EFFECTIVE_REPO}${GIT_REF:+ @ ${GIT_REF}}) 还原 rootfs..."
-    BASE_DIR="$(prepare_source "$BASE_PATH" "base")"
-    rsync -aHAXx "${BASE_DIR}/" "${STAGE_DIR}/"
-    python3 "${SCRIPT_DIR}/rootfs_tool.py" apply \
-        --target "$STAGE_DIR" \
-        --repo "$EFFECTIVE_REPO"
     rk_timer_end
 fi
 
@@ -1894,8 +1942,14 @@ if [[ $SYNC_KO -eq 1 ]]; then
     rk_timer_end
 fi
 
-# Step 3.5: Mandatory /etc/buildinfo append
-append_buildinfo "$STAGE_DIR" "$BUILD_KVER"
+# Step 3.5: /etc/buildinfo append (optional in --from-git when no version note provided)
+if [[ -n "${COMMIT_MSG//[$' \t\r\n']/}" ]]; then
+    append_buildinfo "$STAGE_DIR" "$BUILD_KVER"
+elif [[ $FROM_GIT -eq 1 ]]; then
+    echo "[Step 3.5] Git 离线还原未填写新版本说明，保持目标镜像原 /etc/buildinfo 不变。"
+else
+    append_buildinfo "$STAGE_DIR" "$BUILD_KVER"
+fi
 
 # Step 4: Extract Git diff back to REPO_DIR if enabled
 if [[ $FROM_GIT -eq 0 && $NO_EXTRACT -eq 0 ]]; then

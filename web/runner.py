@@ -540,7 +540,7 @@ class JobManager:
             raise PermissionError("正式构建需要 root 权限，请使用 sudo -E ./scripts/web_start.sh 启动 Web 服务（当前非 root 仅支持 --dry-run 预检）。")
 
         commit_msg = str(params.get("commit_msg") or "").strip()
-        if not commit_msg:
+        if not commit_msg and mode != "from-git":
             raise ValueError("版本说明 (commit_msg) 为必填项，将写入 /etc/buildinfo 与 Git 提交信息")
 
         board_host = str(params.get("board_host") or "").strip()
@@ -724,11 +724,13 @@ class JobManager:
         if archive_rootfs:
             _add("--archive-rootfs")
 
-        _add("-m", commit_msg)
+        if commit_msg:
+            _add("-m", commit_msg)
 
         if dry_run:
             _add("--dry-run")
 
+        job_commit_display = commit_msg or (f"Git 离线还原 ({git_ref or 'HEAD'})" if mode == "from-git" else "")
         cmd_display = " ".join(shlex.quote(x) for x in display_argv)
         stamp = time.strftime("%Y%m%d_%H%M%S")
         job_id = f"{stamp}_{uuid.uuid4().hex[:6]}"
@@ -744,7 +746,7 @@ class JobManager:
             operator_display=user.get("display_name") or user["username"],
             git_author=git_author_display,
             board_host=board_host,
-            commit_msg=commit_msg,
+            commit_msg=job_commit_display,
             cmd_display=cmd_display,
             log_path=log_path,
             profile_visibility=prof.get("visibility", "public"),

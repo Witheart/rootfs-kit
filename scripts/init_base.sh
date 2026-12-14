@@ -329,6 +329,18 @@ else
     echo "已在目标分支: ${TARGET_BRANCH}"
 fi
 
+# Guard against multi-user base divergence: if origin/<branch> ALREADY has base.conf while local lacks it, stop and instruct pull!
+if [[ ! -f "${REPO_DIR}/base.conf" ]] && run_as_sdk_user "git -C $(esc_q "$REPO_DIR") show-ref --verify --quiet $(esc_q "refs/remotes/origin/${TARGET_BRANCH}")"; then
+    REMOTE_BC="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") show $(esc_q "origin/${TARGET_BRANCH}:base.conf") 2>/dev/null || true")"
+    if [[ -n "$REMOTE_BC" ]] && printf '%s\n' "$REMOTE_BC" | grep -q '^BASE_IMAGE='; then
+        REMOTE_BI="$(printf '%s\n' "$REMOTE_BC" | awk -F= '/^BASE_IMAGE=/{sub(/^BASE_IMAGE=/,""); gsub(/^"|"$/,""); print; exit}')"
+        REMOTE_AUTHOR="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") log -1 --format='%an (%ad)' --date=short $(esc_q "origin/${TARGET_BRANCH}") -- base.conf 2>/dev/null || echo '未知'")"
+        echo "错误: 检测到远端分支 origin/${TARGET_BRANCH} 已由 ${REMOTE_AUTHOR} 建立了底座 (${REMOTE_BI})！" >&2
+        echo "为防止多人建立不同底座导致差异分叉，请先执行「拉取」同步远端分支并直接复用现有底座。" >&2
+        exit 1
+    fi
+fi
+
 # Ensure git-lfs filters are installed locally in this repo
 run_as_sdk_user "git -C $(esc_q "$REPO_DIR") lfs install --local >/dev/null"
 

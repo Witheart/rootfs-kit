@@ -1033,7 +1033,7 @@ class Inspector:
         chown_to_invoker(bak)
         return {"ok": True, "deleted": profile_id, "backup_path": str(bak)}
 
-    def inspect_base_conf(self, repo_dir: str) -> Dict[str, Any]:
+    def inspect_base_conf(self, repo_dir: str, sdk_user: str = "") -> Dict[str, Any]:
         info: Dict[str, Any] = {
             "exists": False,
             "path": "",
@@ -1045,12 +1045,43 @@ class Inspector:
             "base_sha256": "",
             "base_label": "",
             "raw_content": "",
+            "remote_has_base": False,
+            "remote_branch": "",
+            "remote_base_image": "",
+            "remote_base_author": "",
+            "remote_base_date": "",
         }
         if not repo_dir or not os.path.isdir(repo_dir):
             return info
         conf_path = Path(repo_dir) / "base.conf"
         info["path"] = str(conf_path)
         if not conf_path.is_file():
+            # Check if origin/<current_branch> already has base.conf created by another teammate
+            eff_user = sdk_user or _default_sdk_user()
+            try:
+                p_br = run_as_user(eff_user, ["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"], timeout=8)
+                cur_br = p_br.stdout.strip() if p_br.returncode == 0 else ""
+                if cur_br and cur_br != "HEAD":
+                    rem_ref = f"origin/{cur_br}"
+                    p_bc = run_as_user(eff_user, ["git", "-C", repo_dir, "show", f"{rem_ref}:base.conf"], timeout=8)
+                    if p_bc.returncode == 0:
+                        kv_r = self._parse_env_text(p_bc.stdout)
+                        r_img = kv_r.get("BASE_IMAGE", "").strip()
+                        if r_img:
+                            info["remote_has_base"] = True
+                            info["remote_branch"] = rem_ref
+                            info["remote_base_image"] = r_img
+                            p_meta = run_as_user(
+                                eff_user,
+                                ["git", "-C", repo_dir, "log", "-1", "--format=%an\t%ad", "--date=short", rem_ref, "--", "base.conf"],
+                                timeout=8,
+                            )
+                            if p_meta.returncode == 0 and "\t" in p_meta.stdout:
+                                au, dt = p_meta.stdout.strip().split("\t", 1)
+                                info["remote_base_author"] = au.strip()
+                                info["remote_base_date"] = dt.strip()
+            except Exception:
+                pass
             return info
         info["exists"] = True
         kv = self._parse_env_file(conf_path)
@@ -1228,7 +1259,7 @@ class Inspector:
         sdk_user = prof["SDK_USER"]
         kernel_git = inspect_git_repo(prof.get("SDK_KERNEL_GIT_DIR", ""), sdk_user)
         repo_git = inspect_git_repo(prof.get("ROOTFS_REPO", ""), sdk_user)
-        base_info = self.inspect_base_conf(prof.get("ROOTFS_REPO", ""))
+        base_info = self.inspect_base_conf(prof.get("ROOTFS_REPO", ""), sdk_user=sdk_user)
         ko_preview = self.preview_ko_rules(profile_id, user=user)
         ko_detected = self.detect_active_wifi_ko(prof, base_info=base_info)
         firmware_info = self.detect_firmware_logo_info(prof)
@@ -1675,6 +1706,9 @@ class Inspector:
             base_sha256 = ""
             base_label = ""
             base_source_commit = ""
+            needs_pull_base = False
+            remote_base_author = ""
+            remote_base_date = ""
             if has_base:
                 p_bc = run_as_user(sdk_user, ["git", "-C", repo_dir, "show", f"{ref}:base.conf"], timeout=10)
                 if p_bc.returncode == 0:
@@ -1685,6 +1719,28 @@ class Inspector:
                     base_source_commit = kv.get("BASE_SOURCE_COMMIT", "")
                 if not base_image:
                     has_base = False
+            elif item.get("has_local") and item.get("has_remote"):
+                # Local branch lacks base.conf — check if origin/<branch> already has one from another user!
+                rem_ref = f"origin/{bname}"
+                p_rbc = run_as_user(sdk_user, ["git", "-C", repo_dir, "show", f"{rem_ref}:base.conf"], timeout=10)
+                if p_rbc.returncode == 0:
+                    kv_r = self._parse_env_text(p_rbc.stdout)
+                    if kv_r.get("BASE_IMAGE"):
+                        has_base = True
+                        needs_pull_base = True
+                        base_image = kv_r.get("BASE_IMAGE", "")
+                        base_sha256 = kv_r.get("BASE_SHA256", "")
+                        base_label = kv_r.get("BASE_LABEL", "")
+                        base_source_commit = kv_r.get("BASE_SOURCE_COMMIT", "")
+                        p_rm = run_as_user(
+                            sdk_user,
+                            ["git", "-C", repo_dir, "log", "-1", "--format=%an\t%ad", "--date=short", rem_ref, "--", "base.conf"],
+                            timeout=8,
+                        )
+                        if p_rm.returncode == 0 and "\t" in p_rm.stdout:
+                            au, dt = p_rm.stdout.strip().split("\t", 1)
+                            remote_base_author = au.strip()
+                            remote_base_date = dt.strip()
 
             candidates = [f for f in top_names if self._is_base_candidate_file(f)]
             if "base" in top_set:
@@ -1701,6 +1757,9 @@ class Inspector:
 
             item.update({
                 "has_base": has_base,
+                "needs_pull_base": needs_pull_base,
+                "remote_base_author": remote_base_author,
+                "remote_base_date": remote_base_date,
                 "base_image": base_image,
                 "base_sha256": base_sha256,
                 "base_label": base_label,

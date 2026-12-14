@@ -1209,7 +1209,7 @@
 
     const warns = [];
     const msg = $('wiz-commit-msg').value.trim();
-    if (!msg) warns.push('⚠ 尚未填写「版本说明」，请返回第 3 步补充。');
+    if (!msg && mode !== 'from-git') warns.push('⚠ 尚未填写「版本说明」，请返回第 3 步补充。');
     if (mode === 'board' && !resolveBoardTarget().host) warns.push('⚠ 尚未填写「开发板 IP 地址」，请返回第 2 步填写。');
     if (mode === 'board-img' && !$('wiz-board-img').value.trim()) warns.push('⚠ 尚未选择「本地镜像路径」，请返回第 2 步选择。');
     if ($('wiz-sync-ko').checked && ko.rule_count === 0 && !ko.explicit_none && !$('wiz-force-no-ko').checked) {
@@ -1304,10 +1304,10 @@
 
       <div class="review-card">
         <div class="review-card-head">
-          <strong>版本说明 (/etc/buildinfo &amp; commit)</strong>
+          <strong>版本说明 (/etc/buildinfo${mode === 'from-git' ? '，可选' : ' &amp; commit'})</strong>
           <button type="button" class="btn btn-ghost btn-xs wiz-jump-btn" data-goto="3">修改</button>
         </div>
-        <div class="review-msg-box">${msg ? escHtml(msg) : '<span class="muted">（尚未填写，请点击右上角“修改”补充）</span>'}</div>
+        <div class="review-msg-box">${msg ? escHtml(msg) : (mode === 'from-git' ? '<span class="muted">（留空，保持还原镜像原有 /etc/buildinfo 不变）</span>' : '<span class="muted">（尚未填写，请点击右上角“修改”补充）</span>')}</div>
       </div>
     `;
 
@@ -1812,9 +1812,16 @@
         baseBar.classList.remove('hidden');
         const stBadge = $('wiz-base-status');
         if (!bi.exists || !bi.base_image) {
-          stBadge.textContent = '未配置 base.conf';
-          stBadge.className = 'badge badge-warn';
-          $('wiz-base-detail').textContent = '当前分支尚未配置 base.conf 底座，可点击“建立/管理分支底座”选择历史提交或本地镜像一键建底座，或点击“更换底座”手动指定。';
+          if (bi.remote_has_base) {
+            stBadge.textContent = '远端已建底座 · 待拉取';
+            stBadge.className = 'badge badge-info';
+            const byTxt = bi.remote_base_author ? `由 ${bi.remote_base_author}${bi.remote_base_date ? ` (${bi.remote_base_date})` : ''} 建立` : '已在远端建立';
+            $('wiz-base-detail').textContent = `检测到远端 ${bi.remote_branch} ${byTxt}底座 BASE_IMAGE=${bi.remote_base_image} — 请点击上方 ROOTFS 仓库「拉取」直接复用团队统一底座，无需重复新建！`;
+          } else {
+            stBadge.textContent = '未配置 base.conf';
+            stBadge.className = 'badge badge-warn';
+            $('wiz-base-detail').textContent = '当前分支尚未配置 base.conf 底座，可点击“管理底座”基于历史提交一键建底座（Git 离线还原也自动兼容旧版 .7z 整包存档）。';
+          }
         } else if (!bi.file_exists) {
           stBadge.textContent = '底座文件缺失';
           stBadge.className = 'badge badge-danger';
@@ -1879,6 +1886,12 @@
     $('wiz-panel-from-git').classList.toggle('hidden', mode !== 'from-git');
     $('wiz-sensitive-box').classList.toggle('hidden', mode === 'from-git');
     $('wiz-git-card').classList.toggle('hidden', mode === 'from-git');
+    const msgLbl = $('wiz-commit-msg-label');
+    if (msgLbl) {
+      msgLbl.textContent = mode === 'from-git'
+        ? '版本说明（可选 — Git 离线还原未修改 rootfs 时可留空，保留原 /etc/buildinfo）'
+        : '版本说明 *（写入 /etc/buildinfo 与 Git commit）';
+    }
 
     const skipExtract = $('wiz-no-extract').checked;
     const skipCommit = $('wiz-no-commit').checked;
@@ -2501,6 +2514,11 @@
       hint.textContent = `提交身份: ${author} · 请先在左侧选择目标分支`;
       return;
     }
+    if (bmState.selectedBranch.needs_pull_base) {
+      btn.disabled = true;
+      hint.textContent = `远端 origin/${bmState.selectedBranch.name} 已存在团队底座，请先返回向导点击「拉取」直接复用，禁止重复新建`;
+      return;
+    }
     if (bmState.data && bmState.data.dirty_count > 0) {
       btn.disabled = true;
       hint.textContent = `数据仓存在 ${bmState.data.dirty_count} 项未提交改动，请先清理工作区再建立底座`;
@@ -2544,9 +2562,11 @@
 
     listEl.innerHTML = filtered.map((b) => {
       const isAct = bmState.selectedBranch && bmState.selectedBranch.name === b.name;
-      const statusBadge = b.has_base
-        ? '<span class="badge badge-success">已建底座</span>'
-        : '<span class="badge badge-warn">未建底座</span>';
+      const statusBadge = b.needs_pull_base
+        ? '<span class="badge badge-info">远端已建 · 待拉取</span>'
+        : (b.has_base
+          ? '<span class="badge badge-success">已建底座</span>'
+          : '<span class="badge badge-warn">未建底座</span>');
       const curTag = b.is_current ? '<span class="badge badge-info">当前</span>' : '';
       const locTag = b.has_local ? '' : '<span class="badge badge-neutral">仅远端</span>';
       const subLine = b.has_base
@@ -2674,7 +2694,12 @@
     $('bm-error').classList.add('hidden');
     $('bm-sel-branch').textContent = branch.name;
     const stEl = $('bm-sel-status');
-    if (branch.has_base) {
+    if (branch.needs_pull_base) {
+      stEl.textContent = '远端已建底座 · 待拉取';
+      stEl.className = 'badge badge-info';
+      const byInfo = branch.remote_base_author ? `（由 ${branch.remote_base_author}${branch.remote_base_date ? ` 于 ${branch.remote_base_date}` : ''} 建立）` : '';
+      $('bm-sel-base-note').textContent = `远端 origin/${branch.name} 已存在底座: ${branch.base_image}${byInfo} — 为防止多人重复建出不同底座导致差异分叉，请先返回向导点击 ROOTFS 仓库「拉取」直接复用！`;
+    } else if (branch.has_base) {
       stEl.textContent = '已建底座';
       stEl.className = 'badge badge-success';
       $('bm-sel-base-note').textContent = `当前底座: ${branch.base_image}${branch.base_label ? ` (${branch.base_label})` : ''} — 重新选择提交将生成新的独立提交覆盖 base.conf。`;
