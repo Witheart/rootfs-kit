@@ -1163,6 +1163,8 @@ seal_firstboot_remote_tools() {
                "${root}/usr/bin/awesunhost" \
                "${root}/etc/orayconfig.conf" \
                "${root}/etc/orayentconfig.conf" \
+               "${root}/etc/sys_ent_config.conf" \
+               "${root}/etc/sys_config.conf" \
                "${root}/var/log/sunlogin" \
                "${root}/var/log/awesunhost" \
                "${root}/var/log/awesun" \
@@ -1565,6 +1567,23 @@ sync_ko_modules() {
     fi
 }
 
+fast_backup_file() {
+    local src="$1"
+    local dst="$2"
+    local src_real dst_dir src_dev dst_dev
+    src_real="$(readlink -f "$src" 2>/dev/null || echo "$src")"
+    dst_dir="$(dirname "$dst")"
+    src_dev="$(stat -c '%d' "$src_real" 2>/dev/null || true)"
+    dst_dev="$(stat -c '%d' "$dst_dir" 2>/dev/null || true)"
+    if [[ -n "$src_dev" && "$src_dev" == "$dst_dev" && -f "$src_real" ]]; then
+        if ln -f "$src_real" "$dst" 2>/dev/null; then
+            echo "  [同分区硬链接秒级备份] $(basename "$src") -> ${dst}"
+            return 0
+        fi
+    fi
+    cp --reflink=auto -f "$src" "$dst"
+}
+
 backup_existing_artifacts() {
     local profile_rel_dir="${RELEASE_OUT_DIR}/${ARCHIVE_SUBPATH}"
     local bdir="${profile_rel_dir}/pre_backup_${RUN_STAMP}"
@@ -1575,13 +1594,13 @@ backup_existing_artifacts() {
     if [[ -f "$TARGET_ROOTFS_OUT" ]]; then
         mkdir -p "$bdir"
         echo "正在备份现网 rootfs 镜像 -> ${bdir}/$(basename "$TARGET_ROOTFS_OUT") ..."
-        cp --reflink=auto -f "$TARGET_ROOTFS_OUT" "${bdir}/$(basename "$TARGET_ROOTFS_OUT")"
+        fast_backup_file "$TARGET_ROOTFS_OUT" "${bdir}/$(basename "$TARGET_ROOTFS_OUT")"
         copied=1
     fi
     if [[ -n "$update_path" && $SKIP_UPDATEIMG -eq 0 && -n "$SDK_BUILD_UPDATEIMG_CMD" && -f "$update_path" ]]; then
         mkdir -p "$bdir"
         echo "正在备份现网 update 镜像 -> ${bdir}/$(basename "$update_path") ..."
-        cp --reflink=auto -f "$update_path" "${bdir}/$(basename "$update_path")"
+        fast_backup_file "$update_path" "${bdir}/$(basename "$update_path")"
         copied=1
     fi
     if [[ $copied -eq 1 ]]; then
@@ -1918,6 +1937,8 @@ PACK_ARGS=(--from-dir "$STAGE_DIR" -o "$PACK_TMP")
 bash "${SCRIPT_DIR}/pack_rootfs.sh" "${PACK_ARGS[@]}"
 
 mkdir -p "$(dirname "$TARGET_ROOTFS_OUT")"
+# Unlink existing destination first so any hard-linked pre_backup copy keeps its original inode intact
+rm -f "$TARGET_ROOTFS_OUT"
 mv -f "$PACK_TMP" "$TARGET_ROOTFS_OUT"
 chown "${SDK_USER}:$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")" "$TARGET_ROOTFS_OUT" 2>/dev/null || true
 ui_ok "已输出 rootfs 镜像: $TARGET_ROOTFS_OUT (实际大小: $(du -h --apparent-size "$TARGET_ROOTFS_OUT" | awk '{print $1}'), $(stat -c '%s' "$TARGET_ROOTFS_OUT") B)"
@@ -1988,6 +2009,16 @@ if [[ -n "$SDK_DIR" ]]; then
         if [[ -n "$SDK_BUILD_UPDATEIMG_CMD" ]]; then
             rk_update_lock_stage "sdk_updateimg"
             rk_timer_start "SDK updateimg"
+            # Unlink existing update.img if hard-linked (e.g. by pre_backup) so SDK tools never overwrite shared inode in-place
+            _UPD_CHK="${SDK_UPDATE_IMG_PATH:-${SDK_DIR}/rockdev/update.img}"
+            if [[ -f "$_UPD_CHK" ]]; then
+                _UPD_REAL="$(readlink -f "$_UPD_CHK" 2>/dev/null || echo "$_UPD_CHK")"
+                _UPD_NLINK="$(stat -c '%h' "$_UPD_REAL" 2>/dev/null || echo 1)"
+                if [[ "${_UPD_NLINK:-1}" -gt 1 ]]; then
+                    rm -f "$_UPD_CHK"
+                    [[ "$_UPD_REAL" != "$_UPD_CHK" ]] && rm -f "$_UPD_REAL"
+                fi
+            fi
             echo "[Step 7b] 以 ${SDK_USER} 执行 SDK updateimg: ${SDK_BUILD_UPDATEIMG_CMD}"
             run_as_sdk_user "cd '$SDK_DIR' && ${SDK_BUILD_UPDATEIMG_CMD}"
             UPDATEIMG_GENERATED=1
