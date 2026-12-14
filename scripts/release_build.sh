@@ -434,7 +434,7 @@ if [[ -z "${SDK_USER:-}" ]]; then
 fi
 SDK_USER="${SDK_USER:-$(id -un)}"
 WORK_BASE="${WORK_BASE:-/tmp/rootfs_kit_work}"
-RELEASE_OUT_DIR="${RELEASE_OUT_DIR:-${TOOL_DIR}/out}"
+RELEASE_OUT_DIR="${RELEASE_OUT_DIR:-${ROOTFS_KIT_DEFAULT_RELEASE_OUT_DIR:-${TOOL_DIR}/out}}"
 SDK_KERNEL_GIT_DIR="${SDK_KERNEL_GIT_DIR:-$([[ -n "$SDK_DIR" ]] && echo "${SDK_DIR}/kernel" || echo "")}"
 SDK_EXPECTED_KERNEL_BRANCH="${SDK_EXPECTED_KERNEL_BRANCH:-}"
 ROOTFS_EXPECTED_BRANCH="${ROOTFS_EXPECTED_BRANCH:-}"
@@ -1661,10 +1661,22 @@ archive_release_artifacts() {
     fi
 
     local arch_commit_msg="$COMMIT_MSG"
+    local restored_sha=""
     if [[ -z "${arch_commit_msg//[$' \t\r\n']/}" && $FROM_GIT -eq 1 ]]; then
         local _mr="${EFFECTIVE_REPO:-$REPO_DIR}"
         if [[ -n "$_mr" ]] && git -c safe.directory='*' -C "$_mr" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-            arch_commit_msg="$(git -c safe.directory='*' -C "$_mr" log -1 --pretty=%s 2>/dev/null || true)"
+            # Prefer the latest commit that actually modified rootfs content (not pure ko_sync.conf chores)
+            if [[ -n "${LEGACY_ARCHIVE:-}" ]]; then
+                local _leg_rel="${LEGACY_ARCHIVE#${_mr}/}"
+                arch_commit_msg="$(git -c safe.directory='*' -C "$_mr" log -1 --pretty=%s -- "$_leg_rel" 2>/dev/null || true)"
+                restored_sha="$(git -c safe.directory='*' -C "$_mr" log -1 --pretty=%h -- "$_leg_rel" 2>/dev/null || true)"
+            elif [[ -d "${_mr}/overlay" || -d "${_mr}/meta" || -f "${_mr}/base.conf" ]]; then
+                arch_commit_msg="$(git -c safe.directory='*' -C "$_mr" log -1 --pretty=%s -- overlay meta base.conf 2>/dev/null || true)"
+                restored_sha="$(git -c safe.directory='*' -C "$_mr" log -1 --pretty=%h -- overlay meta base.conf 2>/dev/null || true)"
+            fi
+            if [[ -z "$arch_commit_msg" ]]; then
+                arch_commit_msg="$(git -c safe.directory='*' -C "$_mr" log -1 --pretty=%s 2>/dev/null || true)"
+            fi
         fi
         [[ -z "$arch_commit_msg" ]] && arch_commit_msg="Git 离线还原${GIT_REF:+ (${GIT_REF})}"
     fi
@@ -1683,12 +1695,17 @@ archive_release_artifacts() {
     fi
     local meta_repo="${EFFECTIVE_REPO:-$REPO_DIR}"
     if [[ -n "$meta_repo" ]] && git -c safe.directory='*' -C "$meta_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        local orig_br=""
+        if [[ -n "$REPO_DIR" ]] && git -c safe.directory='*' -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+            orig_br="$(git -c safe.directory='*' -C "$REPO_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+        fi
         if [[ -n "${GIT_REF:-}" ]]; then
-            r_branch="ref:${GIT_REF}"
+            r_branch="${orig_br:-detached} (回溯)"
+            r_sha="$(git -c safe.directory='*' -C "$meta_repo" rev-parse --short HEAD 2>/dev/null || echo unknown)"
         else
             r_branch="$(git -c safe.directory='*' -C "$meta_repo" rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+            r_sha="${restored_sha:-$(git -c safe.directory='*' -C "$meta_repo" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
         fi
-        r_sha="$(git -c safe.directory='*' -C "$meta_repo" rev-parse --short HEAD 2>/dev/null || echo unknown)"
     fi
 
     {

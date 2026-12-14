@@ -764,6 +764,7 @@ class JobManager:
         env["GIT_PAGER"] = "cat"
         env["PAGER"] = "cat"
         env["ROOTFS_KIT_OPERATOR"] = str(user.get("username") or "")
+        env["ROOTFS_KIT_DEFAULT_RELEASE_OUT_DIR"] = self.inspector.get_default_release_out_dir()
         if prof.get("SDK_USER"):
             env["ROOTFS_KIT_DEFAULT_SDK_USER"] = str(prof["SDK_USER"])
         if askpass_path:
@@ -955,6 +956,7 @@ class JobManager:
         env["GIT_PAGER"] = "cat"
         env["PAGER"] = "cat"
         env["ROOTFS_KIT_OPERATOR"] = str(user.get("username") or "")
+        env["ROOTFS_KIT_DEFAULT_RELEASE_OUT_DIR"] = self.inspector.get_default_release_out_dir()
         if prof.get("SDK_USER"):
             env["ROOTFS_KIT_DEFAULT_SDK_USER"] = str(prof["SDK_USER"])
         if askpass_path:

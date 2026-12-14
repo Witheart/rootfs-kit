@@ -1823,6 +1823,72 @@
     </div>
   </div>
 
+  <!-- 首次使用可选引导：快捷配置 Git 与公用服务器账号密码（不强制） -->
+  <div id="cred-setup-modal" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width:600px">
+      <div class="modal-header">
+        <div>
+          <span class="badge badge-info">首次快捷配置 · 可选</span>
+          <h3 class="mt-4">配置您的个人 Git 与公用服务器账号</h3>
+          <div class="small muted mt-4">提前填写后，拉取/推送仓库、LFS 与发布镜像到公用服务器均自动免填；所有密码仅本机加密保存在您个人账号下，<strong>不强制填写，可随时跳过</strong>。</div>
+        </div>
+        <button type="button" id="cs-close-btn" class="btn btn-ghost btn-sm">跳过</button>
+      </div>
+      <form id="cs-form" class="modal-body form-stack">
+        <div class="subcard">
+          <div class="subcard-title">
+            <span>1. Git HTTP / GitBlit 账号密码（可选）</span>
+            <span id="cs-git-badge" class="badge badge-neutral">未配置</span>
+          </div>
+          <div class="grid-2 mt-8">
+            <label class="field">
+              <span>Git 用户名</span>
+              <input type="text" id="cs-git-user" autocomplete="off" placeholder="例如您的 GitBlit 用户名" />
+            </label>
+            <label class="field">
+              <span>Git 密码 / Token</span>
+              <input type="password" id="cs-git-pass" autocomplete="new-password" placeholder="留空则跳过或保持已保存密码" />
+            </label>
+          </div>
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-title">
+            <span>2. 公用服务器 (SMB) 个人账号密码（可选）</span>
+            <span id="cs-smb-badge" class="badge badge-neutral">未配置</span>
+          </div>
+          <div class="grid-3 mt-8">
+            <label class="field">
+              <span>公用服务器 IP</span>
+              <input type="text" id="cs-smb-server" autocomplete="off" placeholder="例如 192.168.x.x" />
+            </label>
+            <label class="field">
+              <span>个人 SMB 用户名</span>
+              <input type="text" id="cs-smb-user" autocomplete="off" placeholder="您的个人共享账号" />
+            </label>
+            <label class="field">
+              <span>个人 SMB 密码</span>
+              <input type="password" id="cs-smb-pass" autocomplete="new-password" placeholder="留空则跳过或保持不变" />
+            </label>
+          </div>
+        </div>
+
+        <div id="cs-error" class="alert alert-danger hidden"></div>
+
+        <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:10px;margin-top:4px">
+          <label class="inline-check small">
+            <input type="checkbox" id="cs-dont-show-chk" />
+            <span>下次登录不再弹出（后续可随时在左下角菜单配置）</span>
+          </label>
+          <div class="inline-action" style="gap:8px">
+            <button type="button" id="cs-skip-btn" class="btn btn-secondary">暂不配置，跳过</button>
+            <button type="submit" class="btn btn-primary">保存并继续</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- 新手聚光灯引导遮罩 -->
   <div id="tour-layer" class="tour-layer hidden" aria-modal="true" role="dialog">
     <div id="tour-backdrop" class="tour-backdrop"></div>

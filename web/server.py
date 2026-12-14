@@ -459,6 +459,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "user": user,
                     "is_root": self.ctx.is_root,
                     "hostname": self.ctx.hostname,
+                    "default_release_out_dir": self.ctx.inspector.get_default_release_out_dir(),
                 })
                 return
 
@@ -916,7 +917,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                 token, user = res
                 self.ctx.audit.log(user["username"], user["role"], ip, "auth.login", {})
                 cookie_val = f"{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"
-                self._send_json(200, {"user": user, "is_root": self.ctx.is_root, "hostname": self.ctx.hostname}, {"Set-Cookie": cookie_val})
+                self._send_json(200, {
+                    "user": user,
+                    "is_root": self.ctx.is_root,
+                    "hostname": self.ctx.hostname,
+                    "default_release_out_dir": self.ctx.inspector.get_default_release_out_dir(),
+                }, {"Set-Cookie": cookie_val})
                 return
 
             if path == "/api/auth/logout":

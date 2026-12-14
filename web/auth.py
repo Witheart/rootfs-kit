@@ -35,6 +35,7 @@ DEFAULT_PREFERENCES: Dict[str, Any] = {
     "nm_policy": "ask",
     "trash_policy": "ask",
     "hide_onboarding_tour": False,
+    "dismissed_cred_setup": False,
     "notify_sound": True,
     "notify_desktop": True,
 }
@@ -57,6 +58,7 @@ def normalize_preferences(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "archive_update",
         "archive_rootfs",
         "hide_onboarding_tour",
+        "dismissed_cred_setup",
         "notify_sound",
         "notify_desktop",
     ):

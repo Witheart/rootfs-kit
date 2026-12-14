@@ -30,6 +30,8 @@
     origTitle: document.title,
     origFaviconHref: '',
     tourBootedForUser: '',
+    credSetupBootedForUser: '',
+    defaultReleaseOutDir: '',
     archivesItems: [],
     archiveKindFilter: 'all', // 'all' | 'release' | 'backup'
   };
@@ -265,7 +267,7 @@
     updateNotifyPermBtn();
     loadDashboard();
     startDashboardPoll();
-    maybeAutoStartOnboardingTour();
+    runFirstUseFlows();
   }
 
   async function boot() {
@@ -273,6 +275,7 @@
       const st = await api('/api/auth/status');
       state.hostname = st.hostname || '';
       state.isRoot = Boolean(st.is_root);
+      state.defaultReleaseOutDir = st.default_release_out_dir || '';
       const infoText = `构建机: ${state.hostname} · 权限: ${state.isRoot ? 'root (完整构建可用)' : '非 root (仅预检/查看)'}`;
       if (st.authenticated && st.user) {
         state.user = st.user;
@@ -300,6 +303,7 @@
       state.user = res.user;
       state.isRoot = Boolean(res.is_root);
       state.hostname = res.hostname || state.hostname;
+      if (res.default_release_out_dir) state.defaultReleaseOutDir = res.default_release_out_dir;
       $('login-password').value = '';
       showApp();
     } catch (err) {
@@ -373,7 +377,7 @@
         updateNotifyPermBtn();
         loadDashboard();
         startDashboardPoll();
-        maybeAutoStartOnboardingTour();
+        runFirstUseFlows();
       }
     } catch (err) {
       errEl.textContent = err.message;
@@ -755,6 +759,7 @@
     $('np-cmd-firmware').value = './build.sh firmware';
     $('np-cmd-updateimg').value = './build.sh updateimg';
     $('np-work-base').value = '/tmp/rootfs_kit_work';
+    $('np-release-dir').value = state.defaultReleaseOutDir || '';
     $('np-lfs-mb').value = '2';
     $('np-ko-strict').checked = false;
     $('np-ko-details').open = false;
@@ -2076,6 +2081,7 @@
 
   async function loadRepoGitLog(profileId) {
     const sel = $('wiz-git-ref');
+    const prevVal = sel ? sel.value : '';
     try {
       const res = await api(`/api/profiles/${encodeURIComponent(profileId)}/git-log?kind=repo&limit=30`);
       const commits = res.commits || [];
@@ -2084,6 +2090,9 @@
         const label = `${c.short_sha} · ${dt} · ${c.author_name} · ${c.subject}`;
         return `<option value="${escHtml(c.sha)}">${escHtml(label)}</option>`;
       }).join('');
+      if (prevVal && commits.some((c) => c.sha === prevVal)) {
+        sel.value = prevVal;
+      }
     } catch (_) {
       sel.innerHTML = '<option value="">当前分支最新提交 (HEAD)</option>';
     }
@@ -4795,6 +4804,114 @@
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       if (tourState.stepIdx > 0) renderTourStep(tourState.stepIdx - 1);
+    }
+  });
+
+  // ---- Optional First-Use Credentials Setup Modal (Git & Public SMB Server) ----
+  function openCredSetupModal() {
+    if (!state.user) return;
+    const prefs = state.user.preferences || {};
+    const hasGit = Boolean(state.user.has_git_http_password);
+    const hasSmb = Boolean(state.user.has_smb_password);
+
+    $('cs-git-user').value = prefs.git_push_user || '';
+    $('cs-git-pass').value = '';
+    $('cs-git-pass').placeholder = hasGit ? '已加密保存（留空保持不变）' : '可选：GitBlit / Git HTTP 密码';
+    const gb = $('cs-git-badge');
+    gb.textContent = hasGit ? '✓ 已加密保存' : '未配置';
+    gb.className = `badge ${hasGit ? 'badge-success' : 'badge-neutral'}`;
+
+    $('cs-smb-server').value = prefs.smb_server || '';
+    $('cs-smb-user').value = prefs.smb_user || '';
+    $('cs-smb-pass').value = '';
+    $('cs-smb-pass').placeholder = hasSmb ? '已加密保存（留空保持不变）' : '可选：个人 SMB 密码';
+    const sb = $('cs-smb-badge');
+    sb.textContent = hasSmb ? '✓ 已加密保存' : '未配置';
+    sb.className = `badge ${hasSmb ? 'badge-success' : 'badge-neutral'}`;
+
+    $('cs-dont-show-chk').checked = false;
+    $('cs-error').classList.add('hidden');
+    $('cred-setup-modal').classList.remove('hidden');
+  }
+
+  async function finishCredSetupModal(saveDismissOnly = false) {
+    $('cred-setup-modal').classList.add('hidden');
+    if (saveDismissOnly && $('cs-dont-show-chk').checked && state.user) {
+      try {
+        const res = await api('/api/auth/preferences', {
+          method: 'PUT',
+          body: {
+            display_name: state.user.display_name || state.user.username,
+            git_name: state.user.git_name || '',
+            git_email: state.user.git_email || '',
+            preferences: {
+              ...(state.user.preferences || {}),
+              dismissed_cred_setup: true,
+            },
+          },
+        });
+        state.user = res.user;
+      } catch (_) {}
+    }
+    maybeAutoStartOnboardingTour();
+  }
+
+  function runFirstUseFlows() {
+    if (!state.user || state.user.must_change_password) return;
+    const prefs = state.user.preferences || {};
+    const missingAny = !state.user.has_git_http_password || !state.user.has_smb_password;
+    if (!prefs.dismissed_cred_setup && missingAny && state.credSetupBootedForUser !== state.user.username) {
+      state.credSetupBootedForUser = state.user.username;
+      setTimeout(() => {
+        if (state.user && !state.user.must_change_password) {
+          openCredSetupModal();
+        }
+      }, 320);
+      return;
+    }
+    maybeAutoStartOnboardingTour();
+  }
+
+  $('cs-close-btn').addEventListener('click', () => finishCredSetupModal(true));
+  $('cs-skip-btn').addEventListener('click', () => finishCredSetupModal(true));
+  $('cs-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = $('cs-error');
+    errEl.classList.add('hidden');
+    if (!state.user) return;
+    const gitUser = $('cs-git-user').value.trim();
+    const gitPass = $('cs-git-pass').value;
+    const smbSrv = $('cs-smb-server').value.trim();
+    const smbUser = $('cs-smb-user').value.trim();
+    const smbPass = $('cs-smb-pass').value;
+    const dontShow = $('cs-dont-show-chk').checked;
+    const filledBoth = Boolean((state.user.has_git_http_password || gitPass) && (state.user.has_smb_password || smbPass));
+    try {
+      const reqBody = {
+        display_name: state.user.display_name || state.user.username,
+        git_name: state.user.git_name || '',
+        git_email: state.user.git_email || '',
+        preferences: {
+          ...(state.user.preferences || {}),
+          git_push_user: gitUser || (state.user.preferences && state.user.preferences.git_push_user) || '',
+          smb_server: smbSrv || (state.user.preferences && state.user.preferences.smb_server) || '',
+          smb_user: smbUser || (state.user.preferences && state.user.preferences.smb_user) || '',
+          dismissed_cred_setup: dontShow || filledBoth,
+        },
+      };
+      if (gitPass) reqBody.git_http_password = gitPass;
+      if (smbPass) reqBody.smb_password = smbPass;
+      const res = await api('/api/auth/preferences', { method: 'PUT', body: reqBody });
+      state.user = res.user;
+      $('cs-git-pass').value = '';
+      $('cs-smb-pass').value = '';
+      applyUserPreferencesToWizard();
+      bmUpdateCredVisibility();
+      showToast('个人凭据已加密保存');
+      await finishCredSetupModal(false);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
     }
   });
 

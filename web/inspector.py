@@ -222,7 +222,8 @@ python3 -c "$2"
     sdk_user = data.get("SDK_USER") or _default_sdk_user()
     kgit_dir = data.get("SDK_KERNEL_GIT_DIR") or (os.path.join(sdk_dir, "kernel") if sdk_dir else "")
     update_img = data.get("SDK_UPDATE_IMG_PATH") or (os.path.join(sdk_dir, "rockdev", "update.img") if sdk_dir else "")
-    release_out = data.get("RELEASE_OUT_DIR") or str(profile_path.parent.parent / "out")
+    raw_release_out = (data.get("RELEASE_OUT_DIR") or "").strip()
+    release_out = raw_release_out or str(profile_path.parent.parent / "out")
 
     vis = (data.get("PROFILE_VISIBILITY") or "public").strip().lower()
     if vis not in ("public", "private"):
@@ -244,6 +245,7 @@ python3 -c "$2"
     data["SDK_KERNEL_GIT_DIR"] = kgit_dir
     data["SDK_UPDATE_IMG_PATH"] = update_img
     data["RELEASE_OUT_DIR"] = release_out
+    data["RELEASE_OUT_DIR_RAW"] = raw_release_out
     data["sdk_exists"] = bool(sdk_dir and os.path.isdir(sdk_dir))
     data["repo_exists"] = bool(data.get("ROOTFS_REPO") and os.path.isdir(data["ROOTFS_REPO"]))
     data["is_local"] = file_id.endswith(".local.conf")
@@ -687,6 +689,8 @@ class Inspector:
                 continue
             try:
                 parsed = parse_profile_file(p)
+                if not parsed.get("RELEASE_OUT_DIR_RAW"):
+                    parsed["RELEASE_OUT_DIR"] = self.get_default_release_out_dir()
                 parsed["sdk_locked"] = bool(probe_resource_lock("sdk", parsed.get("SDK_DIR", "")))
                 parsed["repo_locked"] = bool(probe_resource_lock("repo", parsed.get("ROOTFS_REPO", "")))
                 results.append(parsed)
@@ -765,6 +769,8 @@ class Inspector:
         if not path.is_file() or not path.name.endswith(".conf"):
             raise FileNotFoundError(f"Profile 不存在: {profile_id}")
         prof = parse_profile_file(path)
+        if not prof.get("RELEASE_OUT_DIR_RAW"):
+            prof["RELEASE_OUT_DIR"] = self.get_default_release_out_dir()
         if user is not None and not can_view_profile(prof, user.get("username")):
             raise PermissionError("无权访问该私有 Profile")
         prof["can_edit"] = can_edit_profile(prof, user) if user else False
@@ -869,6 +875,8 @@ class Inspector:
 
         work_base = _s("work_base", "WORK_BASE", "/tmp/rootfs_kit_work") or "/tmp/rootfs_kit_work"
         release_out = _s("release_out_dir", "RELEASE_OUT_DIR", "")
+        if not release_out and existing is None:
+            release_out = self.get_default_release_out_dir()
         arch_upd = _b_int("archive_update_img", "ARCHIVE_UPDATE_IMG", 1)
         arch_rfs = _b_int("archive_rootfs_img", "ARCHIVE_ROOTFS_IMG", 0)
         warn_cnt = _num("archive_warn_count", "ARCHIVE_WARN_COUNT", 5)
@@ -3109,11 +3117,27 @@ done
                 return f"\\\\{host}\\{sh['share']}\\{win_rel}" if win_rel else f"\\\\{host}\\{sh['share']}"
         return ""
 
+    def get_default_release_out_dir(self) -> str:
+        """Prefer a rootfs_releases folder inside the host's first Samba disk share so Windows can open archives directly."""
+        for sh in self.get_samba_shares():
+            sp = (sh.get("path") or "").strip()
+            if not sp or not os.path.isdir(sp):
+                continue
+            if sp.startswith(("/var/spool/", "/var/lib/samba", "/tmp")):
+                continue
+            return os.path.join(sp, "rootfs_releases")
+        return str(self.tool_dir / "out")
+
     def _iter_profile_archive_roots(self, p: Dict[str, Any], user: Optional[Dict[str, Any]] = None) -> List[Tuple[Path, str]]:
         """Return (archive_root_dir, operator_name) pairs for a Profile, isolating per-user archives."""
-        rel_base = Path(p["RELEASE_OUT_DIR"])
-        if not rel_base.is_dir():
-            return []
+        rel_bases: List[Path] = [Path(p["RELEASE_OUT_DIR"])]
+        legacy_out = self.tool_dir / "out"
+        try:
+            if legacy_out.is_dir() and str(legacy_out.resolve()) != str(rel_bases[0].resolve()):
+                rel_bases.append(legacy_out)
+        except Exception:
+            pass
+
         prof_dir_safe = re.sub(r"[^A-Za-z0-9._-]", "_", p.get("PROFILE_NAME") or p["profile_safe"])
         is_admin = bool(user and user.get("role") == "admin")
         uname = str((user or {}).get("username") or "").strip()
@@ -3131,22 +3155,25 @@ done
             seen.add(key)
             roots.append((root_p, op))
 
-        # 1) New per-user isolated layout: <RELEASE_OUT_DIR>/<operator>/<PROFILE_NAME>/
-        if is_admin:
-            try:
-                for entry in sorted(rel_base.iterdir(), key=lambda x: x.name):
-                    if not entry.is_dir() or entry.is_symlink():
-                        continue
-                    cand = entry / prof_dir_safe
-                    if cand.is_dir():
-                        _add(cand, entry.name)
-            except OSError:
-                pass
-        elif uname_safe:
-            _add(rel_base / uname_safe / prof_dir_safe, uname_safe)
+        for rel_base in rel_bases:
+            if not rel_base.is_dir():
+                continue
+            # 1) New per-user isolated layout: <RELEASE_OUT_DIR>/<operator>/<PROFILE_NAME>/
+            if is_admin:
+                try:
+                    for entry in sorted(rel_base.iterdir(), key=lambda x: x.name):
+                        if not entry.is_dir() or entry.is_symlink():
+                            continue
+                        cand = entry / prof_dir_safe
+                        if cand.is_dir():
+                            _add(cand, entry.name)
+                except OSError:
+                    pass
+            elif uname_safe:
+                _add(rel_base / uname_safe / prof_dir_safe, uname_safe)
 
-        # 2) Legacy layout: <RELEASE_OUT_DIR>/<profile_safe>/
-        _add(rel_base / p["profile_safe"], "")
+            # 2) Legacy layout: <RELEASE_OUT_DIR>/<profile_safe>/
+            _add(rel_base / p["profile_safe"], "")
         return roots
 
     def list_archives(self, profile_filter: Optional[str] = None, user: Optional[Dict[str, Any]] = None, host_ip: str = "") -> List[Dict[str, Any]]:
