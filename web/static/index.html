@@ -65,6 +65,10 @@
           <span class="nav-icon">▤</span>
           <span>发布归档</span>
         </button>
+        <button class="nav-item" data-view="pipeline">
+          <span class="nav-icon">☵</span>
+          <span>打包流程</span>
+        </button>
         <button class="nav-item" data-view="configs">
           <span class="nav-icon">⚙</span>
           <span>系统管理</span>
@@ -73,7 +77,8 @@
 
       <div class="sidebar-footer">
         <div id="user-menu-popover" class="user-menu-popover hidden">
-          <button type="button" id="btn-open-prefs" class="user-menu-item">个人偏好与 Git 身份</button>
+          <button type="button" id="btn-open-prefs" class="user-menu-item">个人偏好与 Git 凭据</button>
+          <button type="button" id="btn-open-tour" class="user-menu-item">新手使用引导</button>
           <button type="button" id="btn-toggle-theme" class="user-menu-item">切换浅色主题</button>
           <button type="button" id="btn-open-chpw" class="user-menu-item">修改密码</button>
           <div class="user-menu-divider"></div>
@@ -154,6 +159,7 @@
         <div class="view-header">
           <h2>构建发布</h2>
           <div class="header-actions">
+            <button id="btn-wiz-view-pipeline" class="btn btn-ghost btn-sm" title="查看完整打包流水线与清理明细">打包与清理说明</button>
             <button id="btn-reload-profile" class="btn btn-secondary btn-sm">刷新状态</button>
             <button id="btn-wiz-new-profile" class="btn btn-primary btn-sm">+ 新建 Profile</button>
           </div>
@@ -492,15 +498,18 @@
                         <span id="wiz-git-author-summary" class="small mono muted">默认使用账号绑定身份</span>
                       </div>
 
-                      <div id="wiz-git-push-cred" class="grid-2 mt-12 hidden">
-                        <label class="field">
-                          <span>Git 用户名</span>
-                          <input type="text" id="wiz-git-push-user" autocomplete="off" placeholder="免密可留空" />
-                        </label>
-                        <label class="field">
-                          <span>Git 密码 / Token</span>
-                          <input type="password" id="wiz-git-push-pass" autocomplete="off" placeholder="仅本次内存有效" />
-                        </label>
+                      <div id="wiz-git-push-cred" class="mt-12 hidden">
+                        <div id="wiz-git-cred-hint" class="small muted mb-8"></div>
+                        <div class="grid-2">
+                          <label class="field">
+                            <span>Git 用户名</span>
+                            <input type="text" id="wiz-git-push-user" autocomplete="off" placeholder="留空自动使用已保存账号" />
+                          </label>
+                          <label class="field">
+                            <span>Git 密码 / Token</span>
+                            <input type="password" id="wiz-git-push-pass" autocomplete="off" placeholder="留空自动使用个人已保存密码" />
+                          </label>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -604,6 +613,8 @@
         <div class="view-header">
           <h2>任务日志</h2>
           <div class="header-actions">
+            <button id="btn-notify-perm" class="btn btn-ghost btn-sm" title="配置浏览器完成强提醒">🔔 提醒设置</button>
+            <button id="btn-test-notify" class="btn btn-ghost btn-sm" title="立即预览任务完成提醒效果">测试提醒</button>
             <button id="btn-refresh-jobs" class="btn btn-secondary btn-sm">刷新列表</button>
           </div>
         </div>
@@ -686,7 +697,22 @@
         <div id="archives-list" class="archive-list"></div>
       </section>
 
-      <!-- 视图 5: 系统管理 -->
+      <!-- 视图 5: 打包流程与清理规则查阅 -->
+      <section id="view-pipeline" class="view">
+        <div class="view-header">
+          <div>
+            <h2>打包流程与清理规则</h2>
+            <div class="small muted mt-4">每次构建、拉取、封包清理、备份与归档到底执行了哪些操作（实时读取当前服务器脚本）</div>
+          </div>
+          <div class="header-actions">
+            <input type="text" id="pipe-search" placeholder="搜索清理项或步骤（如 向日葵 / WiFi / 备份 / dummy0）..." style="width:280px" />
+            <button id="btn-refresh-pipeline" class="btn btn-secondary btn-sm">刷新</button>
+          </div>
+        </div>
+        <div id="pipeline-content" class="form-stack"></div>
+      </section>
+
+      <!-- 视图 6: 系统管理 -->
       <section id="view-configs" class="view">
         <div class="view-header">
           <h2>系统管理</h2>
@@ -766,6 +792,16 @@
                   <label class="field">
                     <span>绑定 Git 邮箱 *（必填）</span>
                     <input type="text" id="uf-git-email" required placeholder="zhangsan@example.com" />
+                  </label>
+                </div>
+                <div class="grid-2">
+                  <label class="field">
+                    <span>Git HTTP / GitBlit 账号（可选）</span>
+                    <input type="text" id="uf-git-http-user" autocomplete="off" placeholder="用于免填推送/拉取" />
+                  </label>
+                  <label class="field">
+                    <span>Git HTTP 密码（可选，留空不改）</span>
+                    <input type="password" id="uf-git-http-pass" autocomplete="new-password" placeholder="服务器加密保存" />
                   </label>
                 </div>
                 <label class="field">
@@ -1365,9 +1401,28 @@
             <input type="text" id="pf-default-board" placeholder="例如 root@192.168.x.x" />
           </label>
           <label class="field">
-            <span>默认 Git 推送用户名（可选，不保存密码）</span>
-            <input type="text" id="pf-git-push-user" placeholder="例如 yourname" />
+            <span>Git HTTP / GitBlit 用户名</span>
+            <input type="text" id="pf-git-push-user" autocomplete="off" placeholder="例如 yourname" />
           </label>
+        </div>
+        <div class="subcard">
+          <div class="subcard-title">
+            <span>Git HTTP / GitBlit 免填凭据</span>
+            <span id="pf-git-pass-badge" class="badge badge-neutral">未保存密码</span>
+          </div>
+          <div class="small muted mt-4">保存后，拉取/推送分支、建立底座拉取 LFS、构建自动推送均自动使用此账号密码，无需每次手动输入；密码使用本机独立密钥加密存储，绝不回传前端。</div>
+          <div class="grid-2 mt-8">
+            <label class="field">
+              <span>Git HTTP 密码 / Token（留空保持不变）</span>
+              <input type="password" id="pf-git-http-pass" autocomplete="new-password" placeholder="输入新密码以保存或更新" />
+            </label>
+            <div class="field" style="justify-content:flex-end">
+              <label class="inline-check hidden" id="pf-clear-git-pass-wrap">
+                <input type="checkbox" id="pf-clear-git-pass" />
+                <span class="small">清除已保存的 Git 密码</span>
+              </label>
+            </div>
+          </div>
         </div>
         <div class="subcard">
           <div class="subcard-title"><span>默认构建勾选项</span></div>
@@ -1398,6 +1453,14 @@
                 <option value="clean">清空用户垃圾桶</option>
               </select>
             </label>
+          </div>
+        </div>
+        <div class="subcard">
+          <div class="subcard-title"><span>提醒与新手引导</span></div>
+          <div class="check-grid mt-8">
+            <label class="inline-check"><input type="checkbox" id="pf-notify-desktop" checked /><span>浏览器系统弹窗 + 标题闪烁强提醒</span></label>
+            <label class="inline-check"><input type="checkbox" id="pf-notify-sound" checked /><span>任务完成 / 等待确认提示音</span></label>
+            <label class="inline-check"><input type="checkbox" id="pf-hide-tour" /><span>不再自动弹出新手使用引导</span></label>
           </div>
         </div>
         <div id="pf-error" class="alert alert-danger hidden"></div>
@@ -1478,6 +1541,50 @@
       </div>
       <div class="modal-body">
         <pre id="tp-content" class="terminal" style="min-height:200px;max-height:62vh"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- 任务完成 / 失败强提醒模态框 -->
+  <div id="job-done-modal" class="modal-overlay hidden">
+    <div class="modal-card job-done-card" style="max-width:520px">
+      <div class="modal-header">
+        <div>
+          <span id="jdm-badge" class="badge badge-ok">任务已完成</span>
+          <h3 id="jdm-title" class="mt-4">-</h3>
+        </div>
+        <button type="button" id="jdm-close" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+      <div class="modal-body form-stack">
+        <div id="jdm-summary" class="small"></div>
+        <div id="jdm-archive" class="alert alert-success hidden"></div>
+        <div class="inline-action" style="justify-content:flex-end;gap:8px;margin-top:8px">
+          <button type="button" id="jdm-goto-archives" class="btn btn-secondary hidden">查看发布归档</button>
+          <button type="button" id="jdm-goto-job" class="btn btn-primary">查看任务日志</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新手聚光灯引导遮罩 -->
+  <div id="tour-layer" class="tour-layer hidden" aria-modal="true" role="dialog">
+    <div id="tour-spotlight" class="tour-spotlight"></div>
+    <div id="tour-popover" class="tour-popover">
+      <div class="tour-header">
+        <span id="tour-step-badge" class="badge badge-info">1 / 7</span>
+        <button type="button" id="tour-skip-btn" class="btn btn-ghost btn-xs">跳过引导</button>
+      </div>
+      <h3 id="tour-title" class="mt-8">-</h3>
+      <div id="tour-desc" class="tour-desc mt-8"></div>
+      <div class="tour-footer mt-12">
+        <label class="inline-check small">
+          <input type="checkbox" id="tour-dont-show-chk" />
+          <span>下次不再自动提示</span>
+        </label>
+        <div class="inline-action" style="gap:6px">
+          <button type="button" id="tour-prev-btn" class="btn btn-secondary btn-sm">上一步</button>
+          <button type="button" id="tour-next-btn" class="btn btn-primary btn-sm">下一步</button>
+        </div>
       </div>
     </div>
   </div>

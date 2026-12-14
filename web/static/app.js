@@ -22,6 +22,14 @@
     boardPresets: { subnet_prefix: '', cred_presets: [] },
     boardIpMode: 'prefix', // 'prefix' | 'full'
     boardCredPresetId: '', // preset id | 'sshkey' | 'custom'
+    knownJobStatuses: new Map(),
+    jobsSeeded: false,
+    notifiedEvents: new Set(),
+    pipelineDocs: null,
+    titleFlashTimer: null,
+    origTitle: document.title,
+    origFaviconHref: '',
+    tourBootedForUser: '',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -248,9 +256,14 @@
       return;
     }
     $('chpw-modal').classList.add('hidden');
+    state.knownJobStatuses.clear();
+    state.jobsSeeded = false;
+    state.notifiedEvents.clear();
     applyUserPreferencesToWizard();
+    updateNotifyPermBtn();
     loadDashboard();
     startDashboardPoll();
+    maybeAutoStartOnboardingTour();
   }
 
   async function boot() {
@@ -354,8 +367,11 @@
       $('chpw-modal').classList.add('hidden');
       showToast('密码修改成功');
       if (wasForced) {
+        applyUserPreferencesToWizard();
+        updateNotifyPermBtn();
         loadDashboard();
         startDashboardPoll();
+        maybeAutoStartOnboardingTour();
       }
     } catch (err) {
       errEl.textContent = err.message;
@@ -371,6 +387,7 @@
     if (name === 'wizard') await initWizard(opts.profileId || '');
     if (name === 'jobs') await loadJobs(opts.jobId || '');
     if (name === 'archives') await loadArchives();
+    if (name === 'pipeline') await loadPipelineDocs();
     if (name === 'configs') await loadConfigsAndAdmin();
   }
 
@@ -407,6 +424,7 @@
   }
 
   function updateNavBadges(jobs) {
+    reconcileJobNotifications(jobs || []);
     const active = jobs.filter((j) => j.status === 'running' || j.status === 'waiting_input');
     const waiting = jobs.filter((j) => j.status === 'waiting_input');
     const b1 = $('nav-active-badge');
@@ -536,6 +554,20 @@
   };
 
   // ---- Account-Bound Preferences & New Profile ----
+  function updateWizGitCredHint() {
+    const hint = $('wiz-git-cred-hint');
+    if (!hint || !state.user) return;
+    const savedUser = (state.user.preferences && state.user.preferences.git_push_user) || '';
+    if (state.user.has_git_http_password) {
+      hint.innerHTML = `✓ 已在个人设置中保存 Git HTTP 凭据${savedUser ? ` (<code>${escHtml(savedUser)}</code>)` : ''}，下方留空将自动免填使用。<button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px" onclick="window._openPrefsFromHint()">管理凭据</button>`;
+      $('wiz-git-push-pass').placeholder = '留空自动使用个人已保存密码';
+    } else {
+      hint.innerHTML = `未保存个人 Git HTTP 密码；可留空免密或临时填写，也可 <button type="button" class="btn btn-ghost btn-xs" onclick="window._openPrefsFromHint()">在个人设置中保存 GitBlit 账号密码</button> 避免每次手动输入。`;
+      $('wiz-git-push-pass').placeholder = '仅本次内存有效，或在个人设置保存';
+    }
+  }
+  window._openPrefsFromHint = () => openPrefsModal();
+
   function applyUserPreferencesToWizard() {
     if (!state.user) return;
     const prefs = state.user.preferences || {};
@@ -553,6 +585,7 @@
     if (typeof prefs.archive_rootfs === 'boolean') $('wiz-archive-rootfs').checked = prefs.archive_rootfs;
     if (prefs.nm_policy) $('wiz-nm-policy').value = prefs.nm_policy;
     if (prefs.trash_policy) $('wiz-trash-policy').value = prefs.trash_policy;
+    updateWizGitCredHint();
   }
 
   function formatRepoRefWarning(refs) {
@@ -595,6 +628,18 @@
     $('pf-archive-rootfs').checked = Boolean(prefs.archive_rootfs);
     $('pf-nm-policy').value = prefs.nm_policy || 'ask';
     $('pf-trash-policy').value = prefs.trash_policy || 'ask';
+    $('pf-notify-desktop').checked = prefs.notify_desktop !== false;
+    $('pf-notify-sound').checked = prefs.notify_sound !== false;
+    $('pf-hide-tour').checked = Boolean(prefs.hide_onboarding_tour);
+
+    const hasPass = Boolean(state.user.has_git_http_password);
+    const badgeEl = $('pf-git-pass-badge');
+    badgeEl.textContent = hasPass ? '已加密保存密码' : '未保存密码';
+    badgeEl.className = `badge ${hasPass ? 'badge-success' : 'badge-neutral'}`;
+    $('pf-git-http-pass').value = '';
+    $('pf-git-http-pass').placeholder = hasPass ? '已保存（留空保持不变，输入则覆盖）' : '输入 GitBlit / Git HTTP 密码以保存';
+    $('pf-clear-git-pass').checked = false;
+    $('pf-clear-git-pass-wrap').classList.toggle('hidden', !hasPass);
 
     const sel = $('pf-default-profile');
     sel.innerHTML = '<option value="">(不指定，按列表首项)</option>' + state.profiles.map((p) => {
@@ -615,34 +660,43 @@
     const errEl = $('pf-error');
     errEl.classList.add('hidden');
     try {
+      const reqBody = {
+        display_name: $('pf-display').value.trim(),
+        git_name: $('pf-git-name').value.trim(),
+        git_email: $('pf-git-email').value.trim(),
+        clear_git_http_password: $('pf-clear-git-pass').checked,
+        preferences: {
+          default_profile: $('pf-default-profile').value,
+          default_board: $('pf-default-board').value.trim(),
+          git_push_user: $('pf-git-push-user').value.trim(),
+          build_uboot: $('pf-build-uboot').checked,
+          build_kernel: $('pf-build-kernel').checked,
+          sync_ko: $('pf-sync-ko').checked,
+          build_firmware: $('pf-build-firmware').checked,
+          build_updateimg: $('pf-build-updateimg').checked,
+          backup_existing: $('pf-backup-existing').checked,
+          archive_update: $('pf-archive-update').checked,
+          archive_rootfs: $('pf-archive-rootfs').checked,
+          nm_policy: $('pf-nm-policy').value,
+          trash_policy: $('pf-trash-policy').value,
+          notify_desktop: $('pf-notify-desktop').checked,
+          notify_sound: $('pf-notify-sound').checked,
+          hide_onboarding_tour: $('pf-hide-tour').checked,
+        },
+      };
+      const newGitPass = $('pf-git-http-pass').value;
+      if (newGitPass) reqBody.git_http_password = newGitPass;
       const res = await api('/api/auth/preferences', {
         method: 'PUT',
-        body: {
-          display_name: $('pf-display').value.trim(),
-          git_name: $('pf-git-name').value.trim(),
-          git_email: $('pf-git-email').value.trim(),
-          preferences: {
-            default_profile: $('pf-default-profile').value,
-            default_board: $('pf-default-board').value.trim(),
-            git_push_user: $('pf-git-push-user').value.trim(),
-            build_uboot: $('pf-build-uboot').checked,
-            build_kernel: $('pf-build-kernel').checked,
-            sync_ko: $('pf-sync-ko').checked,
-            build_firmware: $('pf-build-firmware').checked,
-            build_updateimg: $('pf-build-updateimg').checked,
-            backup_existing: $('pf-backup-existing').checked,
-            archive_update: $('pf-archive-update').checked,
-            archive_rootfs: $('pf-archive-rootfs').checked,
-            nm_policy: $('pf-nm-policy').value,
-            trash_policy: $('pf-trash-policy').value,
-          },
-        },
+        body: reqBody,
       });
       state.user = res.user;
+      $('pf-git-http-pass').value = '';
       $('user-display').textContent = state.user.display_name || state.user.username;
       applyUserPreferencesToWizard();
+      bmUpdateCredVisibility();
       $('prefs-modal').classList.add('hidden');
-      showToast('个人偏好设置已保存');
+      showToast('个人偏好与 Git 凭据已保存');
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
@@ -1131,7 +1185,8 @@
       warns.push('⚠ 当前分支尚未配置 .ko 同步规则，且未勾选“强制无 KO 继续”，请返回第 3 步配置。');
     }
     if (koDet.mismatch_warning) warns.push(`⚠ ${koDet.mismatch_warning}`);
-    if (bi.is_lfs_pointer && !$('wiz-lfs-pass').value && !$('wiz-git-push-pass').value) {
+    const hasSavedGitCred = Boolean(state.user && state.user.has_git_http_password);
+    if (bi.is_lfs_pointer && !hasSavedGitCred && !$('wiz-lfs-pass').value && !$('wiz-git-push-pass').value) {
       warns.push('ℹ 当前分支底座为 LFS 指针（将优先从本地缓存还原；如未缓存且需认证请在步骤 1 填入凭据或先点“拉取 LFS”）。');
     }
     if (det.locks && (det.locks.sdk || det.locks.repo)) {
@@ -2348,23 +2403,30 @@
         needsLfsFetch = true;
       }
     }
-    const remoteNeedsHttpAuth = Boolean(bmState.data && bmState.data.remote_is_http && !bmState.data.has_credential_helper);
-    return { autoPush, needsLfsFetch, show: autoPush || needsLfsFetch, mustPass: (autoPush || needsLfsFetch) && remoteNeedsHttpAuth };
+    const hasSavedCred = Boolean(state.user && state.user.has_git_http_password);
+    const remoteNeedsHttpAuth = Boolean(bmState.data && bmState.data.remote_is_http && !bmState.data.has_credential_helper && !hasSavedCred);
+    return { autoPush, needsLfsFetch, hasSavedCred, show: autoPush || needsLfsFetch, mustPass: (autoPush || needsLfsFetch) && remoteNeedsHttpAuth };
   }
 
   function bmUpdateCredVisibility() {
     const req = bmComputeCredRequirement();
     const box = $('bm-cred-box');
+    if (!box) return;
     box.classList.toggle('hidden', !req.show);
     box.style.borderColor = req.mustPass ? 'var(--warn)' : '';
     if (req.show) {
       const reasons = [];
       if (req.needsLfsFetch) reasons.push('该提交的 LFS 源文件未缓存在本地，需从远端拉取');
       if (req.autoPush) reasons.push('已勾选自动推送');
-      $('bm-cred-hint').textContent = req.mustPass
-        ? `⚠ ${reasons.join('，')}；远端为 HTTP 仓库且本机未配置免密凭据，请填写 Git 密码：`
-        : `${reasons.join('，')}；如需 HTTP 认证请填写凭据：`;
-      $('bm-git-pass').placeholder = req.mustPass ? '必填：远端 HTTP 仓库密码 / Token' : '免密仓库可留空';
+      if (req.hasSavedCred) {
+        $('bm-cred-hint').textContent = `✓ ${reasons.join('，')}；已绑定个人 Git HTTP 凭据，下方留空即可自动使用：`;
+        $('bm-git-pass').placeholder = '留空自动使用个人已保存密码';
+      } else {
+        $('bm-cred-hint').textContent = req.mustPass
+          ? `⚠ ${reasons.join('，')}；远端为 HTTP 仓库且未配置免密凭据，请填写 Git 密码（或在个人设置中保存）：`
+          : `${reasons.join('，')}；如需 HTTP 认证请填写凭据：`;
+        $('bm-git-pass').placeholder = req.mustPass ? '必填：远端 HTTP 仓库密码 / Token' : '免密仓库可留空';
+      }
     }
   }
 
@@ -3134,6 +3196,7 @@
         state.selectedJob.pending_prompt = payload.pending_prompt;
         renderJobDetailHeader(state.selectedJob);
         openPromptModal(state.selectedJob);
+        notifyJobEvent(state.selectedJob, 'waiting_input');
         loadJobs();
       }
     });
@@ -3177,6 +3240,7 @@
       if (state.selectedJob) {
         Object.assign(state.selectedJob, payload);
         renderJobDetailHeader(state.selectedJob);
+        notifyJobEvent(state.selectedJob, state.selectedJob.status);
       }
       closeJobStream();
       loadJobs();
@@ -3554,7 +3618,7 @@
       const users = res.users || [];
       $('users-table-wrap').innerHTML = `
         <table>
-          <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>绑定 Git 身份</th><th>密码状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>绑定 Git 身份</th><th>GitBlit 凭据</th><th>密码状态</th><th>操作</th></tr></thead>
           <tbody>
             ${users.map((u) => `
               <tr>
@@ -3562,6 +3626,7 @@
                 <td>${escHtml(u.display_name)}</td>
                 <td><span class="badge ${u.role === 'admin' ? 'badge-warn' : 'badge-info'}">${escHtml(u.role)}</span></td>
                 <td class="small mono">${u.git_name || u.git_email ? escHtml(`${u.git_name} <${u.git_email}>`) : '<span class="muted">未绑定</span>'}</td>
+                <td>${u.has_git_http_password ? `<span class="badge badge-success">已保存${(u.preferences && u.preferences.git_push_user) ? ` (${escHtml(u.preferences.git_push_user)})` : ''}</span>` : '<span class="badge badge-neutral">未配置</span>'}</td>
                 <td>${u.must_change_password ? '<span class="badge badge-warn">首次登录需改密</span>' : '<span class="badge badge-success">正常</span>'}</td>
                 <td>
                   <button class="btn btn-ghost btn-xs" onclick="window._editUser('${escJsAttr(u.username)}')">编辑</button>
@@ -3584,6 +3649,8 @@
     $('uf-role').value = u.role || 'operator';
     $('uf-git-name').value = u.git_name || '';
     $('uf-git-email').value = u.git_email || '';
+    $('uf-git-http-user').value = (u.preferences && u.preferences.git_push_user) || '';
+    $('uf-git-http-pass').value = '';
     $('uf-password').value = '';
   };
 
@@ -3603,18 +3670,23 @@
     const msgEl = $('uf-msg');
     msgEl.classList.add('hidden');
     try {
+      const body = {
+        username: $('uf-username').value.trim(),
+        display_name: $('uf-display').value.trim(),
+        role: $('uf-role').value,
+        git_name: $('uf-git-name').value.trim(),
+        git_email: $('uf-git-email').value.trim(),
+        git_http_user: $('uf-git-http-user').value.trim(),
+        password: $('uf-password').value,
+      };
+      const ghPass = $('uf-git-http-pass').value;
+      if (ghPass) body.git_http_password = ghPass;
       await api('/api/users', {
         method: 'POST',
-        body: {
-          username: $('uf-username').value.trim(),
-          display_name: $('uf-display').value.trim(),
-          role: $('uf-role').value,
-          git_name: $('uf-git-name').value.trim(),
-          git_email: $('uf-git-email').value.trim(),
-          password: $('uf-password').value,
-        },
+        body,
       });
       $('uf-password').value = '';
+      $('uf-git-http-pass').value = '';
       msgEl.className = 'alert alert-success';
       msgEl.textContent = '✓ 用户信息已保存';
       msgEl.classList.remove('hidden');
@@ -3865,6 +3937,671 @@
   $('fs-show-hidden').addEventListener('change', () => loadFsDir(fsState.currentPath));
   $('fs-pick-cur-btn').addEventListener('click', () => confirmFsSelection(true));
   $('fs-confirm-btn').addEventListener('click', () => confirmFsSelection(false));
+
+  // ---- Strong Multi-Channel Job Completion Alerts ----
+  (function initFaviconOrigin() {
+    const lnk = document.querySelector('link[rel="icon"]');
+    if (lnk) state.origFaviconHref = lnk.getAttribute('href') || '';
+  })();
+
+  function setFaviconState(kind) {
+    const lnk = document.querySelector('link[rel="icon"]');
+    if (!lnk) return;
+    if (!kind || kind === 'default') {
+      if (state.origFaviconHref) lnk.setAttribute('href', state.origFaviconHref);
+      return;
+    }
+    const palette = {
+      ok: { bg: '%2316a34a', sym: '%E2%9C%93' },     // green ✓
+      err: { bg: '%23dc2626', sym: '%E2%9C%95' },    // red ✕
+      warn: { bg: '%23d97706', sym: '!' },           // amber !
+    }[kind];
+    if (!palette) return;
+    const svg = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='${palette.bg}'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='800' font-size='36'%3E${palette.sym}%3C/text%3E%3C/svg%3E`;
+    lnk.setAttribute('href', svg);
+  }
+
+  function startTitleFlash(prefix, faviconKind) {
+    stopTitleFlash();
+    setFaviconState(faviconKind || 'ok');
+    let tick = 0;
+    document.title = `${prefix} · ${state.origTitle}`;
+    state.titleFlashTimer = setInterval(() => {
+      tick += 1;
+      document.title = (tick % 2 === 1) ? `　${prefix}　` : `${prefix} · ${state.origTitle}`;
+    }, 850);
+  }
+
+  function stopTitleFlash() {
+    if (state.titleFlashTimer) {
+      clearInterval(state.titleFlashTimer);
+      state.titleFlashTimer = null;
+    }
+    document.title = state.origTitle;
+    setFaviconState('default');
+  }
+
+  window.addEventListener('focus', stopTitleFlash);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) stopTitleFlash();
+  });
+
+  function playNotifySound(kind = 'ok') {
+    const prefs = (state.user && state.user.preferences) || {};
+    if (prefs.notify_sound === false) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const now = ctx.currentTime;
+      const seq = kind === 'err'
+        ? [[440, 0.0, 0.14], [349, 0.18, 0.14], [293, 0.36, 0.28]]
+        : (kind === 'warn'
+          ? [[587, 0.0, 0.15], [587, 0.22, 0.18]]
+          : [[523.25, 0.0, 0.13], [659.25, 0.14, 0.13], [783.99, 0.28, 0.26]]);
+      seq.forEach(([freq, offset, dur]) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = kind === 'err' ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(freq, now + offset);
+        gain.gain.setValueAtTime(0.001, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + offset);
+        osc.stop(now + offset + dur + 0.02);
+      });
+      setTimeout(() => { try { ctx.close(); } catch (_) {} }, 1200);
+    } catch (_) {}
+  }
+
+  function triggerDesktopNotification(title, body, jobId) {
+    const prefs = (state.user && state.user.preferences) || {};
+    if (prefs.notify_desktop === false) return false;
+    if (typeof window.Notification === 'undefined' || Notification.permission !== 'granted') {
+      return false;
+    }
+    try {
+      const n = new Notification(title, {
+        body,
+        requireInteraction: true,
+        tag: jobId ? `rk-job-${jobId}` : 'rk-notify',
+      });
+      n.onclick = () => {
+        try { window.focus(); } catch (_) {}
+        n.close();
+        if (jobId && jobId !== '__test__') {
+          switchView('jobs', { jobId });
+        }
+      };
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let lastDoneModalJobId = '';
+  function openJobDoneModal(job) {
+    if (!job) return;
+    lastDoneModalJobId = job.id || '';
+    const ok = job.status === 'succeeded';
+    const cancelled = job.status === 'cancelled';
+    const badge = $('jdm-badge');
+    if (ok) {
+      badge.textContent = '构建与发布已完成';
+      badge.className = 'badge badge-success';
+    } else if (cancelled) {
+      badge.textContent = '任务已中止';
+      badge.className = 'badge badge-neutral';
+    } else {
+      badge.textContent = '任务执行失败';
+      badge.className = 'badge badge-danger';
+    }
+    $('jdm-title').textContent = `${job.profile_name || '构建任务'} · ${formatJobMode(job.mode)}${job.dry_run ? ' (预检)' : ''}`;
+    const metaLines = [
+      `<div><strong>任务 ID：</strong><code class="mono">${escHtml(job.id || '-')}</code> · <strong>操作人：</strong>${escHtml(job.operator_display || '-')}</div>`,
+      job.commit_msg ? `<div class="mt-4"><strong>版本说明：</strong>${escHtml(job.commit_msg)}</div>` : '',
+      job.stage_label ? `<div class="mt-4"><strong>最终阶段：</strong>${escHtml(job.stage_label)}${typeof job.exit_code === 'number' ? ` (退出码 ${job.exit_code})` : ''}</div>` : '',
+    ].filter(Boolean);
+    $('jdm-summary').innerHTML = metaLines.join('');
+
+    const archEl = $('jdm-archive');
+    const gotoArchBtn = $('jdm-goto-archives');
+    if (job.archive_info && job.archive_info.dir) {
+      archEl.innerHTML = `已生成发布归档：<code class="mono">${escHtml(job.archive_info.dir)}</code>`;
+      archEl.classList.remove('hidden');
+      gotoArchBtn.classList.remove('hidden');
+    } else if (job.base_init_result && job.base_init_result.base_image) {
+      const br = job.base_init_result;
+      archEl.innerHTML = `分支 <code>${escHtml(br.branch)}</code> 底座已就绪：<code>${escHtml(br.base_image)}</code> (${escHtml(br.commit)})`;
+      archEl.classList.remove('hidden');
+      gotoArchBtn.classList.add('hidden');
+    } else {
+      archEl.classList.add('hidden');
+      gotoArchBtn.classList.add('hidden');
+    }
+    $('jdm-goto-job').classList.toggle('hidden', !job.id || job.id === '__test__');
+    $('job-done-modal').classList.remove('hidden');
+  }
+
+  $('jdm-close').addEventListener('click', () => {
+    $('job-done-modal').classList.add('hidden');
+    stopTitleFlash();
+  });
+  $('jdm-goto-job').addEventListener('click', () => {
+    $('job-done-modal').classList.add('hidden');
+    stopTitleFlash();
+    if (lastDoneModalJobId && lastDoneModalJobId !== '__test__') {
+      switchView('jobs', { jobId: lastDoneModalJobId });
+    }
+  });
+  $('jdm-goto-archives').addEventListener('click', () => {
+    $('job-done-modal').classList.add('hidden');
+    stopTitleFlash();
+    switchView('archives');
+  });
+
+  function notifyJobEvent(job, eventKind) {
+    if (!job || !job.id || !eventKind) return;
+    const dedupKey = `${job.id}:${eventKind}`;
+    if (state.notifiedEvents.has(dedupKey)) return;
+    state.notifiedEvents.add(dedupKey);
+
+    const prefs = (state.user && state.user.preferences) || {};
+    const allowVisual = prefs.notify_desktop !== false;
+    const modeLabel = formatJobMode(job.mode);
+
+    if (eventKind === 'waiting_input') {
+      playNotifySound('warn');
+      if (allowVisual) {
+        startTitleFlash('【⚠ 等待确认】', 'warn');
+        triggerDesktopNotification(
+          `[rootfs-kit] 任务等待交互确认`,
+          `${job.profile_name} (${modeLabel}) 检测到残留文件，需要您的决定`,
+          job.id
+        );
+      }
+      showToast(`⚠ 任务 ${job.profile_name} 正在等待您的交互确认`, 'warn');
+      return;
+    }
+
+    const isOk = eventKind === 'succeeded';
+    const isCancel = eventKind === 'cancelled';
+    const soundKind = isOk ? 'ok' : 'err';
+    const prefix = isOk ? '【✓ 构建完成】' : (isCancel ? '【■ 任务中止】' : '【✕ 构建失败】');
+    const favKind = isOk ? 'ok' : (isCancel ? 'warn' : 'err');
+    const notifTitle = isOk
+      ? `[rootfs-kit] ✓ 构建完成：${job.profile_name}`
+      : (isCancel ? `[rootfs-kit] 任务已中止：${job.profile_name}` : `[rootfs-kit] ✕ 构建失败：${job.profile_name}`);
+    const notifBody = [
+      `${modeLabel}${job.dry_run ? ' (预检)' : ''}`,
+      job.archive_info && job.archive_info.dir ? `归档: ${job.archive_info.dir}` : (job.commit_msg || ''),
+    ].filter(Boolean).join(' · ');
+
+    playNotifySound(soundKind);
+    if (allowVisual) {
+      startTitleFlash(prefix, favKind);
+      triggerDesktopNotification(notifTitle, notifBody, job.id);
+      openJobDoneModal(job);
+    }
+  }
+
+  function reconcileJobNotifications(jobs) {
+    const list = jobs || [];
+    if (!state.jobsSeeded) {
+      list.forEach((j) => {
+        if (j && j.id) state.knownJobStatuses.set(j.id, j.status);
+      });
+      state.jobsSeeded = true;
+      return;
+    }
+    const isActive = (st) => st === 'running' || st === 'waiting_input';
+    const isTerminal = (st) => st === 'succeeded' || st === 'failed' || st === 'cancelled';
+    list.forEach((j) => {
+      if (!j || !j.id) return;
+      const prev = state.knownJobStatuses.get(j.id);
+      if (prev && isActive(prev) && isTerminal(j.status)) {
+        notifyJobEvent(j, j.status);
+      } else if (prev === 'running' && j.status === 'waiting_input') {
+        notifyJobEvent(j, 'waiting_input');
+      }
+      state.knownJobStatuses.set(j.id, j.status);
+    });
+  }
+
+  function updateNotifyPermBtn() {
+    const btn = $('btn-notify-perm');
+    if (!btn) return;
+    const supported = typeof window.Notification !== 'undefined';
+    if (!supported) {
+      btn.textContent = '🔔 强提醒已启用 (局域网 HTTP)';
+      btn.title = '当前为局域网 HTTP 模式：提示音 + 标签页闪烁 + 图标变色 + 完成弹窗已自动启用；点击查看如何开启桌面弹窗';
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      btn.textContent = '🔔 桌面强提醒已开启';
+    } else if (Notification.permission === 'denied') {
+      btn.textContent = '🔔 桌面通知被拒 (已启用页内强提醒)';
+    } else {
+      btn.textContent = '🔔 开启桌面强提醒';
+    }
+  }
+
+  $('btn-notify-perm').addEventListener('click', async () => {
+    const isSecure = Boolean(window.isSecureContext);
+    if (typeof window.Notification === 'undefined' || !isSecure) {
+      alert(
+        '【局域网 HTTP 强提醒说明】\n\n' +
+        '1. 当前已自动开启 4 重强提醒（无需权限，最小化/切标签页均有效）：\n' +
+        '   • 任务结束或等待确认时播放提示音\n' +
+        '   • 浏览器标签页标题持续闪烁（【✓ 构建完成】/【✕ 构建失败】）\n' +
+        '   • 标签页图标切换为绿色 ✓ / 红色 ✕ / 黄色 !\n' +
+        '   • 页面弹出持久完成提醒卡片（切回即可一眼看到结果）\n\n' +
+        '2. 如还希望在 Windows/macOS 右下角弹出系统桌面横幅（Chrome/Edge 对非 HTTPS 局域网默认屏蔽 Notification API）：\n' +
+        `   可在浏览器地址栏打开 chrome://flags/#unsafely-treat-insecure-origin-as-secure\n` +
+        `   填入 ${window.location.origin} 并设为 Enabled 后重启浏览器即可。`
+      );
+      return;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      updateNotifyPermBtn();
+      if (perm === 'granted') {
+        showToast('✓ 已开启系统桌面强提醒（含提示音与标题闪烁）');
+      } else {
+        showToast('未授予桌面通知权限，仍将使用提示音 + 标签页闪烁 + 页面弹窗提醒', 'warn');
+      }
+    } catch (err) {
+      showToast(`请求通知权限失败: ${err.message}`, 'err');
+    }
+  });
+
+  $('btn-test-notify').addEventListener('click', () => {
+    playNotifySound('ok');
+    startTitleFlash('【✓ 测试提醒】', 'ok');
+    triggerDesktopNotification(
+      '[rootfs-kit] 提醒测试成功',
+      '当后台构建完成或等待交互确认时，您将收到类似强提醒',
+      '__test__'
+    );
+    openJobDoneModal({
+      id: '__test__',
+      profile_name: '提醒测试预览',
+      mode: 'board',
+      status: 'succeeded',
+      operator_display: (state.user && (state.user.display_name || state.user.username)) || '当前用户',
+      commit_msg: '此为任务完成强提醒预览：包含提示音 + 标签页标题闪烁 + 图标变色 + 页面完成卡片（若已开启桌面通知还会弹出系统横幅）。',
+      stage_label: '全部阶段完成',
+      exit_code: 0,
+    });
+  });
+
+  // ---- In-App Packing & Cleanup Process Viewer ----
+  function renderPipelineDocs() {
+    const wrap = $('pipeline-content');
+    const data = state.pipelineDocs;
+    if (!wrap || !data) return;
+    const q = ($('pipe-search').value || '').trim().toLowerCase();
+
+    const matchText = (...parts) => !q || parts.join(' ').toLowerCase().includes(q);
+
+    // 1. Storage & Backup Concepts
+    const concepts = (data.concepts || []).filter((c) => matchText(c.title, c.tag, c.path_pattern, c.retention, c.summary));
+    const conceptsHtml = concepts.length ? `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3>一、备份、输出、发布归档与 Git 数据仓的区别</h3>
+            <div class="small muted mt-4">每次构建涉及的 4 处存储位置与各自职责</div>
+          </div>
+          <span class="badge badge-info">${concepts.length} 项核心概念</span>
+        </div>
+        <div class="card-body">
+          <div class="pipe-concept-grid">
+            ${concepts.map((c) => `
+              <div class="pipe-concept-card">
+                <div class="inline-action" style="justify-content:space-between;gap:6px">
+                  <strong>${escHtml(c.title)}</strong>
+                  <span class="badge badge-neutral">${escHtml(c.tag)}</span>
+                </div>
+                <div class="small mt-8">${escHtml(c.summary)}</div>
+                <div class="small muted mt-8"><strong>路径：</strong><code class="mono">${escHtml(c.path_pattern)}</code></div>
+                <div class="small muted mt-4"><strong>留存策略：</strong>${escHtml(c.retention)}</div>
+              </div>`).join('')}
+          </div>
+        </div>
+      </div>` : '';
+
+    // 2. Cleanup & Sealing Details
+    const groups = (data.cleanup_groups || []).filter((g) => matchText(
+      g.title, g.trigger, (g.removed || []).join(' '), (g.preserved || []).join(' ')
+    ));
+    const cleanupHtml = groups.length ? `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3>二、每次打包自动执行的清理与封包规则</h3>
+            <div class="small muted mt-4">所有清理仅作用在宿主机打包暂存区，<strong>不会破坏开发板当前正在运行的环境</strong></div>
+          </div>
+          <span class="badge badge-warn">${groups.length} 类规则</span>
+        </div>
+        <div class="card-body form-stack">
+          ${groups.map((g) => `
+            <div class="pipe-clean-card">
+              <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+                <strong>${escHtml(g.title)}</strong>
+                <span class="badge badge-info">${escHtml(g.trigger)}</span>
+              </div>
+              <div class="pipe-clean-cols mt-8">
+                <div>
+                  <div class="small" style="color:var(--danger);font-weight:600">✕ 会被清理 / 卸载 / 重置</div>
+                  <ul class="pipe-list mt-4">
+                    ${(g.removed || []).map((r) => `<li>${escHtml(r)}</li>`).join('')}
+                  </ul>
+                </div>
+                <div>
+                  <div class="small" style="color:var(--success);font-weight:600">✓ 明确保留 / 保护</div>
+                  <ul class="pipe-list mt-4">
+                    ${(g.preserved || []).map((p) => `<li>${escHtml(p)}</li>`).join('')}
+                  </ul>
+                </div>
+              </div>
+            </div>`).join('')}
+        </div>
+      </div>` : '';
+
+    // 3. Full Pipeline Steps
+    const steps = (data.pipeline_steps || []).filter((s) => matchText(s.step, s.title, s.detail));
+    const stepsHtml = steps.length ? `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3>三、完整构建与发布流水线（Step 0 ~ Step 9）</h3>
+            <div class="small muted mt-4">按实际执行顺序展示每个阶段的作用与生效条件</div>
+          </div>
+          <span class="badge badge-neutral">${steps.length} 个阶段</span>
+        </div>
+        <div class="card-body form-stack">
+          ${steps.map((s) => `
+            <div class="pipe-step-row">
+              <span class="badge badge-info mono">${escHtml(s.step)}</span>
+              <div>
+                <strong>${escHtml(s.title)}</strong>
+                <div class="small muted mt-4">${escHtml(s.detail)}</div>
+              </div>
+            </div>`).join('')}
+        </div>
+      </div>` : '';
+
+    // 4. Live Script Source Snippets
+    const showCode = !q || matchText('seal_firstboot_remote_tools', 'sanitize_board_stage', data.seal_script_snippet || '', data.sanitize_script_snippet || '');
+    const codeHtml = showCode ? `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3>四、当前服务器实际执行的封包清理脚本源码</h3>
+            <div class="small muted mt-4">实时截取自 <code>${escHtml(data.source_script || 'scripts/release_build.sh')}</code>（受双向同步规则约束，与独立打包脚本 <code>hw_export_rootfs</code> 保持一致）</div>
+          </div>
+        </div>
+        <div class="card-body form-stack">
+          <details class="advanced-box">
+            <summary>查看 <code>seal_firstboot_remote_tools()</code>（远程软件卸载与首次开机指纹封包清理）</summary>
+            <div class="advanced-body">
+              <pre class="terminal terminal-compact">${escHtml(data.seal_script_snippet || '(未读取到源码)')}</pre>
+            </div>
+          </details>
+          <details class="advanced-box">
+            <summary>查看 <code>sanitize_board_stage()</code>（母机敏感残留探测、NetworkManager 与垃圾桶交互处理）</summary>
+            <div class="advanced-body">
+              <pre class="terminal terminal-compact">${escHtml(data.sanitize_script_snippet || '(未读取到源码)')}</pre>
+            </div>
+          </details>
+        </div>
+      </div>` : '';
+
+    const combined = [conceptsHtml, cleanupHtml, stepsHtml, codeHtml].filter(Boolean).join('');
+    wrap.innerHTML = combined || '<div class="card"><div class="card-body muted">未找到匹配的流程或清理项，请尝试其他关键词。</div></div>';
+  }
+
+  async function loadPipelineDocs(force = false) {
+    const wrap = $('pipeline-content');
+    if (state.pipelineDocs && !force) {
+      renderPipelineDocs();
+      return;
+    }
+    if (wrap) wrap.innerHTML = '<div class="card"><div class="card-body muted small">正在读取服务器构建流程与清理规则...</div></div>';
+    try {
+      state.pipelineDocs = await api('/api/pipeline-docs');
+      renderPipelineDocs();
+    } catch (err) {
+      if (wrap) wrap.innerHTML = `<div class="alert alert-danger">${escHtml(err.message)}</div>`;
+    }
+  }
+
+  $('btn-refresh-pipeline').addEventListener('click', () => loadPipelineDocs(true));
+  $('pipe-search').addEventListener('input', renderPipelineDocs);
+  $('btn-wiz-view-pipeline').addEventListener('click', () => switchView('pipeline'));
+
+  // ---- Interactive Spotlight Onboarding Tour ----
+  const TOUR_STEPS = [
+    {
+      selector: '.nav-list',
+      view: 'dashboard',
+      title: '欢迎使用 rootfs-kit 控制台',
+      desc: '左侧导航栏包含 6 大核心模块：总览监控、4 步构建发布向导、实时任务日志、个人发布归档、打包流程与清理规则查阅，以及系统管理。',
+    },
+    {
+      selector: '#btn-goto-wizard',
+      view: 'dashboard',
+      title: '一键开始构建发布',
+      desc: '点击「+ 开始构建」（或点击下方任意 SDK Profile 卡片）即可进入分步向导，执行开发板直拉、本地镜像导入或 Git 离线还原。',
+    },
+    {
+      selector: '#wiz-stepper',
+      view: 'wizard',
+      title: '4 步分步发布向导，告别漏选项',
+      desc: '按「1. 环境与分支 → 2. 镜像来源 → 3. 构建与说明 → 4. 总览确认」依次配置；第 1 步支持像 VSCode 一样模糊搜索切换分支与管理底座，第 4 步统一核对后启动。',
+    },
+    {
+      selector: '.nav-item[data-view="pipeline"]',
+      view: null,
+      title: '随时查阅打包流程与清理规则',
+      desc: '想知道每次打包会自动清理哪些向日葵/ToDesk/WiFi/网络残留、以及「备份旧镜像 / 输出区 / 发布归档 / Git 仓」的区别？点这里直接查阅并支持关键词搜索。',
+    },
+    {
+      selector: '.nav-item[data-view="jobs"]',
+      view: null,
+      title: '实时日志与后台完成强提醒',
+      desc: '可把浏览器切到后台继续工作：当任务完成、失败或需要交互确认（如 NetworkManager / 垃圾桶处理）时，会自动响铃 + 标签页闪烁 + 变色图标 + 弹出结果卡片。',
+    },
+    {
+      selector: '.nav-item[data-view="archives"]',
+      view: null,
+      title: '按账号隔离的发布归档中心',
+      desc: '您编译产出的 update.img / rootfs.ext4 归档按个人账号独立存放，支持一键复制 Windows 文件管理器路径、浏览器直接预览 buildinfo 与 SHA256SUMS。',
+    },
+    {
+      selector: '#btn-user-menu-toggle',
+      view: null,
+      title: '配置个人 GitBlit 凭据与偏好',
+      desc: '点击左下角头像打开「个人偏好与 Git 凭据」，可加密保存您的 GitBlit/Git HTTP 账号密码（后续拉取、建底座、自动推送全部免填），也可随时在这里重新打开本引导。',
+    },
+  ];
+
+  const tourState = {
+    active: false,
+    stepIdx: 0,
+    prevView: 'dashboard',
+  };
+
+  function getActiveViewName() {
+    const active = document.querySelector('.view.active');
+    return active ? active.id.replace(/^view-/, '') : 'dashboard';
+  }
+
+  function positionTourElements(targetEl) {
+    const spot = $('tour-spotlight');
+    const pop = $('tour-popover');
+    if (!spot || !pop) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    if (!targetEl || targetEl.offsetParent === null) {
+      spot.style.top = `${Math.round(vh / 2)}px`;
+      spot.style.left = `${Math.round(vw / 2)}px`;
+      spot.style.width = '0px';
+      spot.style.height = '0px';
+      pop.style.top = `${Math.max(20, Math.round((vh - pop.offsetHeight) / 2))}px`;
+      pop.style.left = `${Math.max(16, Math.round((vw - pop.offsetWidth) / 2))}px`;
+      return;
+    }
+
+    const r = targetEl.getBoundingClientRect();
+    const pad = 8;
+    const top = Math.max(4, r.top - pad);
+    const left = Math.max(4, r.left - pad);
+    const width = Math.min(vw - left - 4, r.width + pad * 2);
+    const height = Math.min(vh - top - 4, r.height + pad * 2);
+    spot.style.top = `${Math.round(top)}px`;
+    spot.style.left = `${Math.round(left)}px`;
+    spot.style.width = `${Math.round(Math.max(24, width))}px`;
+    spot.style.height = `${Math.round(Math.max(24, height))}px`;
+
+    const popW = pop.offsetWidth || 360;
+    const popH = pop.offsetHeight || 200;
+    const gap = 14;
+    let pTop = top + height + gap;
+    let pLeft = left;
+
+    // Prefer right side for left-sidebar targets
+    if (left < 240 && left + width + gap + popW < vw - 12) {
+      pLeft = left + width + gap;
+      pTop = Math.max(16, Math.min(vh - popH - 16, top));
+    } else if (pTop + popH > vh - 16) {
+      // Place above target if bottom overflows
+      if (top - gap - popH >= 16) {
+        pTop = top - gap - popH;
+      } else {
+        pTop = Math.max(16, vh - popH - 16);
+      }
+    }
+    pLeft = Math.max(12, Math.min(vw - popW - 12, pLeft));
+    pop.style.top = `${Math.round(pTop)}px`;
+    pop.style.left = `${Math.round(pLeft)}px`;
+  }
+
+  async function renderTourStep(idx) {
+    const step = TOUR_STEPS[idx];
+    if (!step) return;
+    tourState.stepIdx = idx;
+
+    if (step.view && getActiveViewName() !== step.view) {
+      await switchView(step.view);
+    }
+
+    $('tour-step-badge').textContent = `${idx + 1} / ${TOUR_STEPS.length}`;
+    $('tour-title').textContent = step.title;
+    $('tour-desc').textContent = step.desc;
+    $('tour-prev-btn').disabled = idx === 0;
+    $('tour-next-btn').textContent = idx === TOUR_STEPS.length - 1 ? '完成引导' : '下一步';
+
+    const targetEl = step.selector ? document.querySelector(step.selector) : null;
+    if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+      try { targetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); } catch (_) {}
+    }
+    requestAnimationFrame(() => {
+      positionTourElements(targetEl);
+      setTimeout(() => positionTourElements(targetEl), 220);
+    });
+  }
+
+  async function startOnboardingTour(manual = false) {
+    if (!state.user || state.user.must_change_password) return;
+    tourState.active = true;
+    tourState.prevView = getActiveViewName();
+    const curHide = Boolean(state.user.preferences && state.user.preferences.hide_onboarding_tour);
+    $('tour-dont-show-chk').checked = manual ? curHide : false;
+    $('tour-layer').classList.remove('hidden');
+    await renderTourStep(0);
+  }
+
+  async function closeOnboardingTour() {
+    if (!tourState.active) return;
+    tourState.active = false;
+    $('tour-layer').classList.add('hidden');
+    const wantHide = $('tour-dont-show-chk').checked;
+    const prevHide = Boolean(state.user && state.user.preferences && state.user.preferences.hide_onboarding_tour);
+    if (state.user && wantHide !== prevHide) {
+      try {
+        const res = await api('/api/auth/preferences', {
+          method: 'PUT',
+          body: {
+            display_name: state.user.display_name || state.user.username,
+            git_name: state.user.git_name || '',
+            git_email: state.user.git_email || '',
+            preferences: {
+              ...(state.user.preferences || {}),
+              hide_onboarding_tour: wantHide,
+            },
+          },
+        });
+        state.user = res.user;
+        showToast(wantHide ? '已记住：下次不再自动弹出新手引导（可随时在左下角菜单重开）' : '已开启下次登录自动显示新手引导');
+      } catch (_) {}
+    }
+    if (tourState.prevView && getActiveViewName() !== tourState.prevView) {
+      switchView(tourState.prevView);
+    }
+  }
+
+  function maybeAutoStartOnboardingTour() {
+    if (!state.user || state.user.must_change_password) return;
+    const hide = Boolean(state.user.preferences && state.user.preferences.hide_onboarding_tour);
+    if (hide) return;
+    if (state.tourBootedForUser === state.user.username) return;
+    state.tourBootedForUser = state.user.username;
+    setTimeout(() => {
+      if (!tourState.active && state.user && !state.user.must_change_password) {
+        startOnboardingTour(false);
+      }
+    }, 420);
+  }
+
+  $('btn-open-tour').addEventListener('click', () => {
+    closeUserMenu();
+    startOnboardingTour(true);
+  });
+  $('tour-skip-btn').addEventListener('click', () => closeOnboardingTour());
+  $('tour-prev-btn').addEventListener('click', () => {
+    if (tourState.stepIdx > 0) renderTourStep(tourState.stepIdx - 1);
+  });
+  $('tour-next-btn').addEventListener('click', () => {
+    if (tourState.stepIdx < TOUR_STEPS.length - 1) {
+      renderTourStep(tourState.stepIdx + 1);
+    } else {
+      closeOnboardingTour();
+    }
+  });
+  window.addEventListener('resize', () => {
+    if (!tourState.active) return;
+    const step = TOUR_STEPS[tourState.stepIdx];
+    positionTourElements(step && step.selector ? document.querySelector(step.selector) : null);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (!tourState.active) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeOnboardingTour();
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      if (tourState.stepIdx < TOUR_STEPS.length - 1) renderTourStep(tourState.stepIdx + 1);
+      else closeOnboardingTour();
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      if (tourState.stepIdx > 0) renderTourStep(tourState.stepIdx - 1);
+    }
+  });
 
   boot();
 })();

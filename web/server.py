@@ -54,6 +54,157 @@ class RootfsKitHTTPServer(ThreadingHTTPServer):
         super().__init__(server_address, RequestHandler)
 
 
+def build_pipeline_docs(tool_dir: Path) -> Dict[str, Any]:
+    """Return structured, live-verified documentation of build pipeline, storage concepts, and offline sealing rules."""
+    script_path = tool_dir / "scripts" / "release_build.sh"
+    seal_snippet = ""
+    sanitize_snippet = ""
+    try:
+        src = script_path.read_text(encoding="utf-8", errors="replace")
+        m1 = re.search(r"(seal_firstboot_remote_tools\(\)\s*\{.*?\n\})", src, re.S)
+        if m1:
+            seal_snippet = m1.group(1)
+        m2 = re.search(r"(sanitize_board_stage\(\)\s*\{.*?\n\})", src, re.S)
+        if m2:
+            sanitize_snippet = m2.group(1)
+    except Exception:
+        pass
+
+    return {
+        "script_path": "scripts/release_build.sh",
+        "sync_rule": "所有打包与离线封板清理改动需与独立打包脚本仓库 hw_export_rootfs 保持双向同步（详见仓库根目录 AGENTS.md）",
+        "concepts": [
+            {
+                "id": "backup_existing",
+                "name": "覆盖前备份 (pre_backup_<时间戳>)",
+                "where": "<发布归档目录>/<操作人>/<Profile>/pre_backup_<时间戳>/{rootfs.ext4, update.img}",
+                "when": "Step 0（构建启动最开始，覆盖 SDK rockdev/ 之前）",
+                "purpose": "后悔药 / 防误覆盖保险：在本次构建改写 SDK 的 rockdev/rootfs.ext4 和 update.img 前，先把「上一次遗留在 rockdev/ 里的旧镜像」保护起来。若本次新编镜像翻车，可立即回滚。",
+                "note": "同分区自动走硬链接（< 1 秒完成且不占双倍空间）；覆盖前先 unlink 解除原链接，备份副本绝对安全。若日常已开启发布归档且不需要留旧 rockdev 备份，可关闭以节省空间。",
+            },
+            {
+                "id": "rockdev_out",
+                "name": "SDK 实时输出区 (rockdev/)",
+                "where": "<SDK目录>/rockdev/{rootfs.ext4, boot.img, uboot.img, logo.img, update.img}",
+                "when": "Step 5 写入 rootfs.ext4，Step 7a/7b 生成 firmware 与 update.img",
+                "purpose": "SDK 的工作产物区，每次构建都会覆盖为最新一份，供后续 ./build.sh firmware / updateimg 组装整机烧录包。",
+                "note": "只保留最近一次构建产物，不承担历史版本留存职责。",
+            },
+            {
+                "id": "archive_release",
+                "name": "发布归档 (<操作人>/<Profile>/<时间戳>)",
+                "where": "<发布归档目录>/<操作人>/<Profile>/<YYYYMMDD_HHMMSS>/（含 update.img、SHA256SUMS、buildinfo_entry.txt、release_meta.env、build.log）及 latest 软链",
+                "when": "Step 8（update.img 成功生成之后）",
+                "purpose": "正式可交付的历史版本库：按操作人与 Profile 严格隔离，永久留存每一次成功发布的完整烧录包、校验和与元数据，可在「发布归档」页直接下载、在线看校验值或复制 Windows 共享路径。",
+                "note": "与 pre_backup 的区别：pre_backup 备份的是「本次覆盖前的旧现场」，发布归档保存的是「本次新产出的正式成品」。",
+            },
+            {
+                "id": "git_repo",
+                "name": "Git 差异数据仓 (base/ + overlay/ + meta/)",
+                "where": "<ROOTFS_REPO> 对应分支（base/*.img.zst + overlay/ + meta/ + ko_sync.conf）",
+                "when": "Step 4 提取差异 → Step 6 本地 Git 提交 → Step 9 推送远端 GitBlit/Git LFS",
+                "purpose": "版本追溯与无板重构：只保存相对底座镜像的增量文件与权限/软链/删除清单（大文件走 Git LFS），既可查看每次改了哪些系统文件，也可脱离开发板用 --from-git 秒级还原任意历史版本。",
+                "note": "Git 推送放在 Step 9（出包与归档全部完成后），避免远端网络波动耽误本地拿到 update.img。",
+            },
+        ],
+        "pipeline_steps": [
+            {"step": "Step 0", "title": "并发锁预检与覆盖前备份", "mutates_board": False, "detail": "获取 SDK / 数据仓 / 开发板三把并发锁；若开启「备份旧镜像」，优先通过同分区硬链接秒级备份 rockdev/rootfs.ext4 与 update.img。"},
+            {"step": "Step 1", "title": "SDK 编译 U-Boot 与 Kernel", "mutates_board": False, "detail": "以 SDK_USER 身份按勾选项执行 ./build.sh uboot 与 ./build.sh kernel，产出最新 uboot.img、boot.img 与内核 .ko 模块。"},
+            {"step": "Step 2", "title": "板端同步与暂存区离线封板清理", "mutates_board": False, "detail": "在板端只读 bind mount 根目录，通过 rsync 增量同步至构建机缓存并拷入独立 STAGE_DIR；随后仅在 STAGE_DIR 内执行离线封板清理（绝不修改在线母机！）。"},
+            {"step": "Step 2.5", "title": "敏感残留检测（NetworkManager & 垃圾桶）", "mutates_board": False, "detail": "扫描 STAGE_DIR 内的 /etc/NetworkManager/system-connections 与用户 Trash；按预设策略（保留 / 清空 / 运行中实时弹窗询问）处理。"},
+            {"step": "Step 3", "title": "按分支规则同步内核 .ko 与写入 /etc/buildinfo", "mutates_board": False, "detail": "读取数据仓分支 ko_sync.conf 校验并更新 WiFi 等 .ko 模块（SHA-256 一致则跳过）；追加本次构建时间、内核版本与版本说明至 /etc/buildinfo。"},
+            {"step": "Step 4", "title": "提取 Git 差异与 LFS 规范校验", "mutates_board": False, "detail": "解压分支底座镜像（.img.zst / .img），对比 STAGE_DIR 生成 overlay/ 与 meta/ 清单（权限、属主、软链、空目录、删除列表、apt 包清单），并校验 >=2MB 文件已命中 Git LFS。"},
+            {"step": "Step 5", "title": "打包 rootfs.ext4", "mutates_board": False, "detail": "在 NVMe 临时盘执行 mke2fs -d 直写打包、e2fsck 体检与 resize2fs -M 紧缩，先解除旧硬链接再原子输出至 rockdev/rootfs.ext4。"},
+            {"step": "Step 6", "title": "Git 本地提交", "mutates_board": False, "detail": "使用当前登录账号绑定的 Git 姓名与邮箱提交 overlay/、meta/、.gitattributes 与分支配置文件到本地数据仓。"},
+            {"step": "Step 7", "title": "SDK firmware 与 update.img 整包生成", "mutates_board": False, "detail": "执行 ./build.sh firmware（含自动识别 LOGO 分区）与 ./build.sh updateimg 生成完整烧录镜像 update.img。"},
+            {"step": "Step 8", "title": "发布归档与 SHA-256 校验", "mutates_board": False, "detail": "归档 update.img、buildinfo_entry.txt、release_meta.env、SHA256SUMS 与完整构建日志至 <操作人>/<Profile>/<时间戳>/ 并更新 latest 软链。"},
+            {"step": "Step 9", "title": "推送数据仓与 Git LFS 对象到远端", "mutates_board": False, "detail": "使用临时 GIT_ASKPASS（优先复用个人账户保存的 Git 凭据）推送本地提交与增量 LFS 对象到远端 origin。"},
+        ],
+        "cleanup_groups": [
+            {
+                "id": "sunlogin",
+                "title": "向日葵远程控制（企业版 awesunhost / 个人版全变体）",
+                "trigger": "仅当 STAGE_DIR 中存在 /opt/firstboot/{awesunhost,sunloginclient,awesun,sunloginenterprise}.deb 时触发",
+                "removed": [
+                    "离线卸载 dpkg 包记录与文件：awesunhost、sunloginclient、awesun、sunloginenterprise（同步净化 var/lib/dpkg/status 与 info/*.list）",
+                    "安装目录与二进制：/usr/local/awesunhost、/usr/local/sunlogin、/usr/local/awesun、/opt/apps/com.oray.sunlogin.client、/usr/bin/awesunhost",
+                    "配置与设备识别码指纹：/etc/orayentconfig.conf、/etc/orayconfig.conf、/etc/sys_ent_config.conf、/etc/sys_config.conf",
+                    "日志与首启标记：/var/log/awesunhost、/var/log/sunlogin、/var/log/awesun、/var/log/*_firstboot_install.log、/etc/awesunhost_firstboot_done、/etc/sunlogin_firstboot_done",
+                    "服务主单元与桌面自启：runawesunhost.service / runsunloginclient.service / runawesun.service（含 multi-user.target.wants 软链）、/etc/xdg/autostart/{awesunhost,sunlogin,awesun}.desktop、/home/*/.config/autostart/*、/home/*/{AweSun,.sunlogin}",
+                ],
+                "preserved": [
+                    "/opt/firstboot/awesunhost.deb（离线首次开机安装包）及系统 GTK/X11 运行依赖",
+                    "/etc/systemd/system/runawesunhost.service.d/override.conf（联网等待 + 20s 延迟启动补丁）",
+                    "/etc/rc.local 首次开机安装逻辑与默认不自启种子写入代码",
+                ],
+            },
+            {
+                "id": "todesk",
+                "title": "ToDesk 远程控制",
+                "trigger": "仅当 STAGE_DIR 中存在 /opt/firstboot/todesk.deb 时触发（/etc/todesk/reg.conf 无论有无安装包均清除）",
+                "removed": [
+                    "离线卸载 dpkg 包记录与文件：todesk",
+                    "目录、配置与日志：/opt/todesk、/etc/todesk/reg.conf、/var/log/todesk、/var/log/todesk_firstboot_install.log",
+                    "服务、自启与用户缓存：todeskd.service、/etc/xdg/autostart/todesk.desktop、/home/*/.config/autostart/todesk.desktop、/home/*/.local/share/todesk、/root/.local/share/todesk、/etc/todesk_firstboot_done",
+                ],
+                "preserved": [
+                    "/opt/firstboot/todesk.deb（离线首次开机安装包）及系统运行依赖",
+                ],
+            },
+            {
+                "id": "dummy0_mac",
+                "title": "dummy0 虚拟网卡固定 MAC 规则",
+                "trigger": "当 STAGE_DIR 中存在 /usr/local/sbin/sunlogin-dummy0-mac.sh 或 sunlogin-dummy0-mac.service 时触发",
+                "removed": [
+                    "/etc/systemd/network/10-dummy0.link 及 10-dummy0.link.bak*（清除母机已生成的固定 MAC，防止批量刷机多台设备 MAC 相同导致识别码冲突）",
+                ],
+                "preserved": [
+                    "/usr/local/sbin/sunlogin-dummy0-mac.sh 与 /etc/systemd/system/sunlogin-dummy0-mac.service（确保每台新刷板卡首次开机各自随机生成并永久固定独立 MAC）",
+                ],
+            },
+            {
+                "id": "wifi_symlinks",
+                "title": "CM256 / NM372 动态 WiFi 固件软链",
+                "trigger": "当 STAGE_DIR 中存在 /usr/local/bin/setup_wifi_firmware.sh 时触发",
+                "removed": [
+                    "/vendor/etc/firmware/cyfmac43430-sdio.bin 与 /vendor/etc/firmware/cyfmac43430-sdio.txt（仅删除母机硬件对应的动态软链）",
+                ],
+                "preserved": [
+                    "真实固件原文件（cyw43455.bin / cyw43455_azw256.txt / NM372 固件）与 /usr/local/bin/setup_wifi_firmware.sh（每次开机按实际主板的 WiFi 模组型号自动重建软链）",
+                ],
+            },
+            {
+                "id": "system_sanitize",
+                "title": "系统首启标记、缓存与日志瘦身（对齐 hw_export_rootfs）",
+                "trigger": "开发板直拉模式默认执行（除非显式传入 --no-board-clean）",
+                "removed": [
+                    "首次开机与扩容标记：/etc/firstboot_done、/etc/.rootfs_resized（确保新刷机触发扩容与重置 machine-id）",
+                    "包管理与临时缓存：/var/lib/apt/lists/*、/var/cache/apt/archives/*.deb、/var/lib/snapd/cache/*、/tmp/*、/var/tmp/*",
+                    "文档与旧日志：/var/log/journal/*、/usr/share/doc/*、/usr/share/man/*.gz、/var/log/*.gz，并将 /var/log 下常规日志文件截断为 0 字节（保留文件结构与权限）",
+                ],
+                "preserved": [
+                    "重建并校验 /dev、/proc、/sys、/run、/mnt、/media (0755) 与 /tmp (1777) 挂载点权限",
+                    "确保 /home/user/.config/autostart 目录存在且属主保持原数字 UID:GID",
+                ],
+            },
+            {
+                "id": "sensitive_check",
+                "title": "敏感残留检测（NetworkManager 网络配置 & 桌面垃圾桶）",
+                "trigger": "Step 2.5 每次构建自动扫描",
+                "removed": [
+                    "扫描 /etc/NetworkManager/system-connections/*（WiFi 密码/静态 IP）与 /home/*/.local/share/Trash、/root/.local/share/Trash",
+                    "按用户所选策略执行：clean=自动清空、keep=显式保留、ask=发现残留时暂停并在任务页列出具体文件等待研发人员实时确认",
+                ],
+                "preserved": [
+                    "不会静默删除用户明确选择保留的网络配置或文件",
+                ],
+            },
+        ],
+        "seal_script_snippet": seal_snippet,
+        "sanitize_script_snippet": sanitize_snippet,
+    }
+
+
 class RequestHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -88,6 +239,12 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def _current_user(self) -> Optional[Dict[str, Any]]:
         return self.ctx.auth.validate_session(self._session_token())
+
+    def _resolve_git_http_auth(self, user: Dict[str, Any], raw_user: Any, raw_pass: Any) -> Tuple[str, str]:
+        saved_user, saved_pass = self.ctx.auth.get_git_http_credentials(user["username"])
+        eff_user = str(raw_user or "").strip() or saved_user
+        eff_pass = str(raw_pass or "") or saved_pass
+        return eff_user, eff_pass
 
     def _send_json(self, status: int, payload: Any, extra_headers: Optional[Dict[str, str]] = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -316,6 +473,10 @@ class RequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/board-presets":
                 self._send_json(200, self.ctx.inspector.get_board_presets())
+                return
+
+            if path == "/api/pipeline-docs":
+                self._send_json(200, build_pipeline_docs(self.ctx.tool_dir))
                 return
 
             if path == "/api/dashboard":
@@ -627,8 +788,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 pid = urllib.parse.unquote(m.group(1))
                 body = self._read_json()
                 kind = str(body.get("kind") or "")
-                g_user = str(body.get("git_user") or (user.get("preferences") or {}).get("git_push_user") or "")
-                g_pass = str(body.get("git_password") or "")
+                g_user, g_pass = self._resolve_git_http_auth(user, body.get("git_user"), body.get("git_password"))
                 res = self.ctx.inspector.git_fetch(pid, kind, user=user, git_user=g_user, git_password=g_pass)
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "git.fetch", {"profile": pid, "kind": kind})
                 self._send_json(200, res)
@@ -639,8 +799,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 pid = urllib.parse.unquote(m.group(1))
                 body = self._read_json()
                 kind = str(body.get("kind") or "repo")
-                g_user = str(body.get("git_user") or (user.get("preferences") or {}).get("git_push_user") or "")
-                g_pass = str(body.get("git_password") or "")
+                g_user, g_pass = self._resolve_git_http_auth(user, body.get("git_user"), body.get("git_password"))
                 res = self.ctx.inspector.git_push(pid, kind, user=user, git_user=g_user, git_password=g_pass)
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "git.push", {"profile": pid, "kind": kind})
                 self._send_json(200, res)
@@ -693,6 +852,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                 pid = urllib.parse.unquote(m.group(1))
                 body = self._read_json()
                 body["profile_id"] = pid
+                g_user, g_pass = self._resolve_git_http_auth(user, body.get("git_user"), body.get("git_password"))
+                body["git_user"] = g_user
+                body["git_password"] = g_pass
                 job = self.ctx.jobs.create_and_start_init_base_job(body, user)
                 self.ctx.audit.log(
                     user["username"],
@@ -716,8 +878,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             if m:
                 pid = urllib.parse.unquote(m.group(1))
                 body = self._read_json()
-                g_user = str(body.get("git_user") or (user.get("preferences") or {}).get("git_push_user") or "")
-                g_pass = str(body.get("git_password") or "")
+                g_user, g_pass = self._resolve_git_http_auth(user, body.get("git_user"), body.get("git_password"))
                 res = self.ctx.inspector.pull_base_lfs(pid, user=user, git_user=g_user, git_password=g_pass)
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "base.lfs_pull", {"profile": pid})
                 self._send_json(200, res)
@@ -743,6 +904,9 @@ class RequestHandler(BaseHTTPRequestHandler):
 
             if path == "/api/jobs":
                 body = self._read_json()
+                g_user, g_pass = self._resolve_git_http_auth(user, body.get("git_push_user"), body.get("git_push_password"))
+                body["git_push_user"] = g_user
+                body["git_push_password"] = g_pass
                 job = self.ctx.jobs.create_and_start_job(body, user)
                 self.ctx.audit.log(
                     user["username"],
@@ -806,6 +970,9 @@ class RequestHandler(BaseHTTPRequestHandler):
                     display_name=body.get("display_name"),
                     git_name=body.get("git_name"),
                     git_email=body.get("git_email"),
+                    git_http_user=body.get("git_http_user"),
+                    git_http_password=body.get("git_http_password") if body.get("git_http_password") else None,
+                    clear_git_http_password=bool(body.get("clear_git_http_password", False)),
                 )
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "user.upsert", {"target": saved["username"], "role": saved["role"]})
                 self._send_json(200, {"user": saved})
@@ -840,8 +1007,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                     git_name=body.get("git_name"),
                     git_email=body.get("git_email"),
                     preferences=body.get("preferences"),
+                    git_http_password=body.get("git_http_password") if body.get("git_http_password") else None,
+                    clear_git_http_password=bool(body.get("clear_git_http_password", False)),
                 )
-                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "auth.preferences", {})
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "auth.preferences", {"updated_git_cred": bool(body.get("git_http_password") or body.get("clear_git_http_password"))})
                 self._send_json(200, {"ok": True, "user": updated})
                 return
 

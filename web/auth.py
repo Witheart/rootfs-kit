@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Multi-user PBKDF2 authentication, session store, and audit logging for rootfs-kit Web UI."""
 
+import base64
 import hashlib
 import hmac
 import json
@@ -30,6 +31,9 @@ DEFAULT_PREFERENCES: Dict[str, Any] = {
     "archive_rootfs": False,
     "nm_policy": "ask",
     "trash_policy": "ask",
+    "hide_onboarding_tour": False,
+    "notify_sound": True,
+    "notify_desktop": True,
 }
 
 
@@ -49,6 +53,9 @@ def normalize_preferences(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "backup_existing",
         "archive_update",
         "archive_rootfs",
+        "hide_onboarding_tour",
+        "notify_sound",
+        "notify_desktop",
     ):
         if k in raw:
             out[k] = bool(raw[k])
@@ -102,6 +109,46 @@ def verify_password(password: str, salt_hex: str, expected_hex: str, iterations:
         return False
 
 
+def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
+    out = bytearray()
+    counter = 0
+    while len(out) < length:
+        block = hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest()
+        out.extend(block)
+        counter += 1
+    return bytes(out[:length])
+
+
+def encrypt_local_secret(key: bytes, plaintext: str) -> str:
+    if not plaintext:
+        return ""
+    raw = plaintext.encode("utf-8")
+    nonce = secrets.token_bytes(16)
+    ks = _keystream(key, nonce, len(raw))
+    ct = bytes(a ^ b for a, b in zip(raw, ks))
+    mac = hmac.new(key, b"rk-cred-v1:" + nonce + ct, hashlib.sha256).digest()[:16]
+    return "v1:" + base64.urlsafe_b64encode(nonce + mac + ct).decode("ascii")
+
+
+def decrypt_local_secret(key: bytes, token: str) -> str:
+    if not token or not isinstance(token, str) or not token.startswith("v1:"):
+        return ""
+    try:
+        blob = base64.urlsafe_b64decode(token[3:].encode("ascii"))
+        if len(blob) < 32:
+            return ""
+        nonce = blob[:16]
+        mac = blob[16:32]
+        ct = blob[32:]
+        expected = hmac.new(key, b"rk-cred-v1:" + nonce + ct, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(mac, expected):
+            return ""
+        ks = _keystream(key, nonce, len(ct))
+        return bytes(a ^ b for a, b in zip(ct, ks)).decode("utf-8")
+    except Exception:
+        return ""
+
+
 def sanitize_user_public(rec: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "username": rec.get("username", ""),
@@ -109,6 +156,7 @@ def sanitize_user_public(rec: Dict[str, Any]) -> Dict[str, Any]:
         "role": rec.get("role", "operator"),
         "git_name": rec.get("git_name", ""),
         "git_email": rec.get("git_email", ""),
+        "has_git_http_password": bool(rec.get("git_http_password_enc")),
         "must_change_password": bool(rec.get("must_change_password", False)),
         "preferences": normalize_preferences(rec.get("preferences")),
         "created_at": rec.get("created_at", ""),
@@ -182,11 +230,48 @@ class AuthManager:
     def __init__(self, users_file: Path, sessions_file: Optional[Path] = None) -> None:
         self.users_file = users_file
         self.sessions_file = sessions_file
+        key_dir = sessions_file.parent if sessions_file else users_file.parent
+        self.cred_key_file = key_dir / ".cred_key.local"
         self._lock = threading.Lock()
         self._sessions: Dict[str, Dict[str, Any]] = {}
         self._users: Dict[str, Dict[str, Any]] = {}
+        self._cred_key = self._load_or_create_cred_key()
         self.reload()
         self._load_sessions()
+
+    def _load_or_create_cred_key(self) -> bytes:
+        try:
+            if self.cred_key_file.is_file():
+                raw = bytes.fromhex(self.cred_key_file.read_text(encoding="utf-8").strip())
+                if len(raw) == 32:
+                    return raw
+        except Exception:
+            pass
+        key = secrets.token_bytes(32)
+        try:
+            self.cred_key_file.parent.mkdir(parents=True, exist_ok=True)
+            chown_to_invoker(self.cred_key_file.parent)
+            tmp = self.cred_key_file.with_suffix(".tmp")
+            tmp.write_text(key.hex() + "\n", encoding="utf-8")
+            os.chmod(str(tmp), 0o600)
+            os.replace(str(tmp), str(self.cred_key_file))
+            os.chmod(str(self.cred_key_file), 0o600)
+            chown_to_invoker(self.cred_key_file)
+        except Exception:
+            pass
+        return key
+
+    def get_git_http_credentials(self, username: str) -> Tuple[str, str]:
+        """Backend-only lookup for saved per-user Git HTTP (e.g. GitBlit) credentials."""
+        with self._lock:
+            rec = self._users.get((username or "").strip())
+            if not rec:
+                return "", ""
+            prefs = normalize_preferences(rec.get("preferences"))
+            git_user = str(prefs.get("git_push_user") or "").strip()
+            enc = str(rec.get("git_http_password_enc") or "")
+            git_pass = decrypt_local_secret(self._cred_key, enc) if enc else ""
+            return git_user, git_pass
 
     def _load_sessions(self) -> None:
         if not self.sessions_file or not self.sessions_file.is_file():
@@ -274,6 +359,9 @@ class AuthManager:
         git_name: Optional[str] = None,
         git_email: Optional[str] = None,
         must_change_password: Optional[bool] = None,
+        git_http_user: Optional[str] = None,
+        git_http_password: Optional[str] = None,
+        clear_git_http_password: bool = False,
     ) -> Dict[str, Any]:
         username = (username or "").strip()
         if not username or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-" for c in username):
@@ -330,6 +418,15 @@ class AuthManager:
                     rec["must_change_password"] = bool(must_change_password)
                 rec["updated_at"] = now
 
+            if git_http_user is not None:
+                prefs = dict(normalize_preferences(rec.get("preferences")))
+                prefs["git_push_user"] = str(git_http_user).strip()
+                rec["preferences"] = normalize_preferences(prefs)
+            if clear_git_http_password:
+                rec.pop("git_http_password_enc", None)
+            elif git_http_password:
+                rec["git_http_password_enc"] = encrypt_local_secret(self._cred_key, str(git_http_password))
+
             self._users[username] = rec
             self._save_locked()
             return sanitize_user_public(rec)
@@ -341,6 +438,8 @@ class AuthManager:
         git_name: Optional[str] = None,
         git_email: Optional[str] = None,
         preferences: Optional[Dict[str, Any]] = None,
+        git_http_password: Optional[str] = None,
+        clear_git_http_password: bool = False,
     ) -> Dict[str, Any]:
         with self._lock:
             rec = self._users.get(username)
@@ -362,6 +461,10 @@ class AuthManager:
                 merged = dict(normalize_preferences(rec.get("preferences")))
                 merged.update(preferences)
                 rec["preferences"] = normalize_preferences(merged)
+            if clear_git_http_password:
+                rec.pop("git_http_password_enc", None)
+            elif git_http_password:
+                rec["git_http_password_enc"] = encrypt_local_secret(self._cred_key, str(git_http_password))
             rec["updated_at"] = now_iso()
             self._users[username] = rec
             self._save_locked()
