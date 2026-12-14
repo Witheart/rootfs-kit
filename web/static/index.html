@@ -406,80 +406,107 @@
                   <h3>3. 构建与说明</h3>
                 </div>
                 <div class="card-body">
-                  <div class="check-grid">
-                    <label class="check-item">
-                      <input type="checkbox" id="wiz-build-uboot" checked />
-                      <div>
-                        <strong>重编 U-Boot</strong>
-                        <span>引导镜像</span>
+                  <div class="wiz-opt-cols">
+                    <!-- 左栏：编译项 -->
+                    <div class="wiz-opt-group">
+                      <div class="wiz-opt-group-head">
+                        <strong>编译项</strong>
+                        <span class="small muted">SDK 固件构建</span>
                       </div>
-                    </label>
-                    <label class="check-item">
-                      <input type="checkbox" id="wiz-build-kernel" checked />
-                      <div>
-                        <strong>重编 Kernel</strong>
-                        <span>内核与模块</span>
+                      <div class="wiz-opt-list">
+                        <label class="check-item">
+                          <input type="checkbox" id="wiz-build-uboot" checked />
+                          <div>
+                            <strong>重编 U-Boot</strong>
+                            <span>生成 uboot.img 引导镜像</span>
+                          </div>
+                        </label>
+                        <label class="check-item">
+                          <input type="checkbox" id="wiz-build-kernel" checked />
+                          <div>
+                            <strong>重编 Kernel</strong>
+                            <span>编译内核与驱动模块</span>
+                          </div>
+                        </label>
+                        <label class="check-item">
+                          <input type="checkbox" id="wiz-build-firmware" checked />
+                          <div>
+                            <div class="inline-action" style="gap:6px;flex-wrap:wrap">
+                              <strong>重编 firmware</strong>
+                              <span id="wiz-fw-logo-badge" class="badge badge-neutral hidden"></span>
+                            </div>
+                            <span id="wiz-fw-desc">按 logo 分区自动判断</span>
+                          </div>
+                        </label>
+                        <label class="check-item">
+                          <input type="checkbox" id="wiz-build-updateimg" checked />
+                          <div>
+                            <strong>重编 updateimg</strong>
+                            <span>合成整机 update.img</span>
+                          </div>
+                        </label>
                       </div>
-                    </label>
-                    <label class="check-item">
-                      <input type="checkbox" id="wiz-sync-ko" checked />
-                      <div>
-                        <strong>同步 .ko</strong>
-                        <span>按分支规则</span>
-                      </div>
-                    </label>
-                    <label class="check-item">
-                      <input type="checkbox" id="wiz-build-firmware" checked />
-                      <div>
-                        <div class="inline-action" style="gap:6px;flex-wrap:wrap">
-                          <strong>重编 firmware</strong>
-                          <span id="wiz-fw-logo-badge" class="badge badge-neutral hidden"></span>
-                        </div>
-                        <span id="wiz-fw-desc">按 logo 分区自动判断</span>
-                      </div>
-                    </label>
-                    <label class="check-item">
-                      <input type="checkbox" id="wiz-build-updateimg" checked />
-                      <div>
-                        <strong>重编 updateimg</strong>
-                        <span>生成 update.img</span>
-                      </div>
-                    </label>
-                    <label class="check-item">
-                      <input type="checkbox" id="wiz-backup-existing" checked />
-                      <div>
-                        <strong>备份旧镜像</strong>
-                        <span>覆盖前备份</span>
-                      </div>
-                    </label>
-                    <label class="check-item">
-                      <input type="checkbox" id="wiz-archive-update" checked />
-                      <div>
-                        <strong>归档 update.img</strong>
-                        <span>保存发布包</span>
-                      </div>
-                    </label>
-                    <label class="check-item">
-                      <input type="checkbox" id="wiz-archive-rootfs" />
-                      <div>
-                        <strong>归档 rootfs.ext4</strong>
-                        <span>额外保留 ext4</span>
-                      </div>
-                    </label>
-                  </div>
+                    </div>
 
-                  <!-- KO 预览框 -->
-                  <div id="wiz-ko-preview" class="ko-box mt-12"></div>
-                  <div id="wiz-ko-none-confirm-wrap" class="alert alert-warn mt-8 hidden">
-                    <div>
-                      <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
-                        <strong>⚠ 当前分支未配置 .ko 规则</strong>
-                        <button type="button" id="btn-ko-warn-config" class="btn btn-primary btn-xs">配置 .ko</button>
+                    <!-- 中栏：.ko 同步 -->
+                    <div class="wiz-opt-group">
+                      <div class="wiz-opt-group-head">
+                        <strong>内核模块 (.ko) 同步</strong>
+                        <span class="small muted">按分支规则</span>
                       </div>
-                      <label class="inline-check mt-8">
-                        <input type="checkbox" id="wiz-force-no-ko" />
-                        <span>确认当前分支无需 .ko，强制继续</span>
-                      </label>
+                      <div class="wiz-opt-list">
+                        <label class="check-item">
+                          <input type="checkbox" id="wiz-sync-ko" checked />
+                          <div>
+                            <strong>同步 .ko 模块</strong>
+                            <span>将 SDK 编译出的 .ko 同步到板端镜像</span>
+                          </div>
+                        </label>
+                        <div id="wiz-ko-preview" class="ko-box"></div>
+                        <div id="wiz-ko-none-confirm-wrap" class="alert alert-warn hidden">
+                          <div>
+                            <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+                              <strong>⚠ 当前分支未配置 .ko 规则</strong>
+                              <button type="button" id="btn-ko-warn-config" class="btn btn-primary btn-xs">配置 .ko</button>
+                            </div>
+                            <label class="inline-check mt-8">
+                              <input type="checkbox" id="wiz-force-no-ko" />
+                              <span>确认当前分支无需 .ko，强制继续</span>
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- 右栏：归档与备份 -->
+                    <div class="wiz-opt-group">
+                      <div class="wiz-opt-group-head">
+                        <strong>归档与备份</strong>
+                        <span class="small muted">产物留存策略</span>
+                      </div>
+                      <div class="wiz-opt-list">
+                        <label class="check-item">
+                          <input type="checkbox" id="wiz-archive-update" checked />
+                          <div>
+                            <strong>归档 update.img</strong>
+                            <span>保存本次新产出的发布包至个人归档</span>
+                          </div>
+                        </label>
+                        <label class="check-item">
+                          <input type="checkbox" id="wiz-archive-rootfs" />
+                          <div>
+                            <strong>归档 rootfs.ext4</strong>
+                            <span>额外保留本次生成的 rootfs.ext4</span>
+                          </div>
+                        </label>
+                        <label class="check-item">
+                          <input type="checkbox" id="wiz-backup-existing" />
+                          <div>
+                            <strong>备份旧镜像 (pre_backup)</strong>
+                            <span>覆盖前备份 SDK <code>rockdev/</code> 中上次遗留的旧 rootfs.ext4 与 update.img</span>
+                          </div>
+                        </label>
+                      </div>
                     </div>
                   </div>
 
@@ -1432,7 +1459,7 @@
             <label class="inline-check"><input type="checkbox" id="pf-sync-ko" /><span>同步 .ko 模块</span></label>
             <label class="inline-check"><input type="checkbox" id="pf-build-firmware" /><span>重编 firmware</span></label>
             <label class="inline-check"><input type="checkbox" id="pf-build-updateimg" /><span>重编 updateimg</span></label>
-            <label class="inline-check"><input type="checkbox" id="pf-backup-existing" /><span>备份旧镜像</span></label>
+            <label class="inline-check"><input type="checkbox" id="pf-backup-existing" /><span>备份 rockdev/ 旧镜像 (pre_backup)</span></label>
             <label class="inline-check"><input type="checkbox" id="pf-archive-update" /><span>归档 update.img</span></label>
             <label class="inline-check"><input type="checkbox" id="pf-archive-rootfs" /><span>独立归档 rootfs.ext4</span></label>
           </div>

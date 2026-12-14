@@ -629,7 +629,7 @@
     $('pf-sync-ko').checked = prefs.sync_ko !== false;
     $('pf-build-firmware').checked = prefs.build_firmware !== false;
     $('pf-build-updateimg').checked = prefs.build_updateimg !== false;
-    $('pf-backup-existing').checked = prefs.backup_existing !== false;
+    $('pf-backup-existing').checked = Boolean(prefs.backup_existing);
     $('pf-archive-update').checked = prefs.archive_update !== false;
     $('pf-archive-rootfs').checked = Boolean(prefs.archive_rootfs);
     $('pf-nm-policy').value = prefs.nm_policy || 'ask';

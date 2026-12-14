@@ -26,7 +26,7 @@ DEFAULT_PREFERENCES: Dict[str, Any] = {
     "sync_ko": True,
     "build_firmware": True,
     "build_updateimg": True,
-    "backup_existing": True,
+    "backup_existing": False,
     "archive_update": True,
     "archive_rootfs": False,
     "nm_policy": "ask",
