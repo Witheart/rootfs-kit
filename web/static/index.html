@@ -1550,7 +1550,7 @@
     <div class="modal-card job-done-card" style="max-width:520px">
       <div class="modal-header">
         <div>
-          <span id="jdm-badge" class="badge badge-ok">任务已完成</span>
+          <span id="jdm-badge" class="badge badge-success">任务已完成</span>
           <h3 id="jdm-title" class="mt-4">-</h3>
         </div>
         <button type="button" id="jdm-close" class="btn btn-ghost btn-sm">关闭</button>
@@ -1568,23 +1568,24 @@
 
   <!-- 新手聚光灯引导遮罩 -->
   <div id="tour-layer" class="tour-layer hidden" aria-modal="true" role="dialog">
+    <div id="tour-backdrop" class="tour-backdrop"></div>
     <div id="tour-spotlight" class="tour-spotlight"></div>
     <div id="tour-popover" class="tour-popover">
-      <div class="tour-header">
+      <div class="tour-pop-head">
         <span id="tour-step-badge" class="badge badge-info">1 / 7</span>
         <button type="button" id="tour-skip-btn" class="btn btn-ghost btn-xs">跳过引导</button>
       </div>
-      <h3 id="tour-title" class="mt-8">-</h3>
-      <div id="tour-desc" class="tour-desc mt-8"></div>
-      <div class="tour-footer mt-12">
-        <label class="inline-check small">
+      <h3 id="tour-title" class="tour-title">-</h3>
+      <div id="tour-desc" class="tour-body"></div>
+      <div class="tour-dont-show">
+        <label class="inline-check">
           <input type="checkbox" id="tour-dont-show-chk" />
-          <span>下次不再自动提示</span>
+          <span>下次不再自动提示（可随时在左下角菜单重开）</span>
         </label>
-        <div class="inline-action" style="gap:6px">
-          <button type="button" id="tour-prev-btn" class="btn btn-secondary btn-sm">上一步</button>
-          <button type="button" id="tour-next-btn" class="btn btn-primary btn-sm">下一步</button>
-        </div>
+      </div>
+      <div class="tour-pop-foot">
+        <button type="button" id="tour-prev-btn" class="btn btn-secondary btn-sm">上一步</button>
+        <button type="button" id="tour-next-btn" class="btn btn-primary btn-sm">下一步</button>
       </div>
     </div>
   </div>

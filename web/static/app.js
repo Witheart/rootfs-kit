@@ -556,14 +556,20 @@
   // ---- Account-Bound Preferences & New Profile ----
   function updateWizGitCredHint() {
     const hint = $('wiz-git-cred-hint');
-    if (!hint || !state.user) return;
+    if (!state.user) return;
     const savedUser = (state.user.preferences && state.user.preferences.git_push_user) || '';
-    if (state.user.has_git_http_password) {
-      hint.innerHTML = `✓ 已在个人设置中保存 Git HTTP 凭据${savedUser ? ` (<code>${escHtml(savedUser)}</code>)` : ''}，下方留空将自动免填使用。<button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px" onclick="window._openPrefsFromHint()">管理凭据</button>`;
-      $('wiz-git-push-pass').placeholder = '留空自动使用个人已保存密码';
-    } else {
-      hint.innerHTML = `未保存个人 Git HTTP 密码；可留空免密或临时填写，也可 <button type="button" class="btn btn-ghost btn-xs" onclick="window._openPrefsFromHint()">在个人设置中保存 GitBlit 账号密码</button> 避免每次手动输入。`;
-      $('wiz-git-push-pass').placeholder = '仅本次内存有效，或在个人设置保存';
+    const hasPass = Boolean(state.user.has_git_http_password);
+    if (hint) {
+      if (hasPass) {
+        hint.innerHTML = `✓ 已在个人设置中保存 Git HTTP 凭据${savedUser ? ` (<code>${escHtml(savedUser)}</code>)` : ''}，下方留空将自动免填使用。<button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px" onclick="window._openPrefsFromHint()">管理凭据</button>`;
+        $('wiz-git-push-pass').placeholder = '留空自动使用个人已保存密码';
+      } else {
+        hint.innerHTML = `未保存个人 Git HTTP 密码；可留空免密或临时填写，也可 <button type="button" class="btn btn-ghost btn-xs" onclick="window._openPrefsFromHint()">在个人设置中保存 GitBlit 账号密码</button> 避免每次手动输入。`;
+        $('wiz-git-push-pass').placeholder = '仅本次内存有效，或在个人设置保存';
+      }
+    }
+    if ($('wiz-lfs-pass')) {
+      $('wiz-lfs-pass').placeholder = hasPass ? '留空自动使用个人已保存密码' : '留空优先本地缓存';
     }
   }
   window._openPrefsFromHint = () => openPrefsModal();
@@ -3986,14 +3992,37 @@
     if (!document.hidden) stopTitleFlash();
   });
 
+  let sharedAudioCtx = null;
+  function unlockSharedAudioCtx() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return null;
+      if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+        sharedAudioCtx = new Ctx();
+      }
+      if (sharedAudioCtx.state === 'suspended') {
+        sharedAudioCtx.resume().catch(() => {});
+      }
+      return sharedAudioCtx;
+    } catch (_) {
+      return null;
+    }
+  }
+  ['click', 'keydown'].forEach((evt) => {
+    document.addEventListener(evt, () => {
+      if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
+        sharedAudioCtx.resume().catch(() => {});
+      }
+    }, { passive: true });
+  });
+
   function playNotifySound(kind = 'ok') {
     const prefs = (state.user && state.user.preferences) || {};
     if (prefs.notify_sound === false) return;
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      const ctx = new Ctx();
-      const now = ctx.currentTime;
+      const ctx = unlockSharedAudioCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime + 0.02;
       const seq = kind === 'err'
         ? [[440, 0.0, 0.14], [349, 0.18, 0.14], [293, 0.36, 0.28]]
         : (kind === 'warn'
@@ -4012,7 +4041,6 @@
         osc.start(now + offset);
         osc.stop(now + offset + dur + 0.02);
       });
-      setTimeout(() => { try { ctx.close(); } catch (_) {} }, 1200);
     } catch (_) {}
   }
 
@@ -4238,6 +4266,14 @@
   });
 
   // ---- In-App Packing & Cleanup Process Viewer ----
+  function formatPipeBullet(text) {
+    // Highlight Unix paths & filenames inside cleanup descriptions for clean wrapping
+    return escHtml(text).replace(
+      /(^|[\s：:（(、，,])(\/[A-Za-z0-9._\-\/*{},]+(?:\.[A-Za-z0-9_*]+)?)/g,
+      '$1<code>$2</code>'
+    );
+  }
+
   function renderPipelineDocs() {
     const wrap = $('pipeline-content');
     const data = state.pipelineDocs;
@@ -4246,8 +4282,8 @@
 
     const matchText = (...parts) => !q || parts.join(' ').toLowerCase().includes(q);
 
-    // 1. Storage & Backup Concepts
-    const concepts = (data.concepts || []).filter((c) => matchText(c.title, c.tag, c.path_pattern, c.retention, c.summary));
+    // 1. Storage & Backup Concepts (matching backend keys: name, where, when, purpose, note)
+    const concepts = (data.concepts || []).filter((c) => matchText(c.name, c.when, c.where, c.purpose, c.note));
     const conceptsHtml = concepts.length ? `
       <div class="card">
         <div class="card-header">
@@ -4261,13 +4297,13 @@
           <div class="pipe-concept-grid">
             ${concepts.map((c) => `
               <div class="pipe-concept-card">
-                <div class="inline-action" style="justify-content:space-between;gap:6px">
-                  <strong>${escHtml(c.title)}</strong>
-                  <span class="badge badge-neutral">${escHtml(c.tag)}</span>
+                <div class="pipe-concept-head">
+                  <strong>${escHtml(c.name || '')}</strong>
+                  <span class="badge badge-neutral">${escHtml(c.when || '')}</span>
                 </div>
-                <div class="small mt-8">${escHtml(c.summary)}</div>
-                <div class="small muted mt-8"><strong>路径：</strong><code class="mono">${escHtml(c.path_pattern)}</code></div>
-                <div class="small muted mt-4"><strong>留存策略：</strong>${escHtml(c.retention)}</div>
+                <div class="small" style="line-height:1.6">${escHtml(c.purpose || '')}</div>
+                <div class="pipe-path">${escHtml(c.where || '')}</div>
+                ${c.note ? `<div class="pipe-concept-note">${escHtml(c.note)}</div>` : ''}
               </div>`).join('')}
           </div>
         </div>
@@ -4282,28 +4318,28 @@
         <div class="card-header">
           <div>
             <h3>二、每次打包自动执行的清理与封包规则</h3>
-            <div class="small muted mt-4">所有清理仅作用在宿主机打包暂存区，<strong>不会破坏开发板当前正在运行的环境</strong></div>
+            <div class="small muted mt-4">所有清理仅作用在宿主机打包暂存区（STAGE_DIR），<strong>不会破坏开发板当前正在运行的环境</strong></div>
           </div>
           <span class="badge badge-warn">${groups.length} 类规则</span>
         </div>
         <div class="card-body form-stack">
           ${groups.map((g) => `
             <div class="pipe-clean-card">
-              <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:6px">
+              <div class="pipe-clean-head">
                 <strong>${escHtml(g.title)}</strong>
-                <span class="badge badge-info">${escHtml(g.trigger)}</span>
+                <span class="badge badge-info pipe-trigger-badge">${escHtml(g.trigger)}</span>
               </div>
-              <div class="pipe-clean-cols mt-8">
-                <div>
-                  <div class="small" style="color:var(--danger);font-weight:600">✕ 会被清理 / 卸载 / 重置</div>
-                  <ul class="pipe-list mt-4">
-                    ${(g.removed || []).map((r) => `<li>${escHtml(r)}</li>`).join('')}
+              <div class="pipe-clean-cols">
+                <div class="pipe-clean-box is-rm">
+                  <div class="small" style="color:var(--danger-fg);font-weight:600">✕ 会被清理 / 卸载 / 重置</div>
+                  <ul>
+                    ${(g.removed || []).map((r) => `<li>${formatPipeBullet(r)}</li>`).join('')}
                   </ul>
                 </div>
-                <div>
-                  <div class="small" style="color:var(--success);font-weight:600">✓ 明确保留 / 保护</div>
-                  <ul class="pipe-list mt-4">
-                    ${(g.preserved || []).map((p) => `<li>${escHtml(p)}</li>`).join('')}
+                <div class="pipe-clean-box is-keep">
+                  <div class="small" style="color:var(--success-fg);font-weight:600">✓ 明确保留 / 保护</div>
+                  <ul>
+                    ${(g.preserved || []).map((p) => `<li>${formatPipeBullet(p)}</li>`).join('')}
                   </ul>
                 </div>
               </div>
@@ -4311,7 +4347,7 @@
         </div>
       </div>` : '';
 
-    // 3. Full Pipeline Steps
+    // 3. Full Pipeline Steps (3-column grid: step tag | title | detail)
     const steps = (data.pipeline_steps || []).filter((s) => matchText(s.step, s.title, s.detail));
     const stepsHtml = steps.length ? `
       <div class="card">
@@ -4322,26 +4358,26 @@
           </div>
           <span class="badge badge-neutral">${steps.length} 个阶段</span>
         </div>
-        <div class="card-body form-stack">
-          ${steps.map((s) => `
-            <div class="pipe-step-row">
-              <span class="badge badge-info mono">${escHtml(s.step)}</span>
-              <div>
+        <div class="card-body">
+          <div class="pipe-timeline">
+            ${steps.map((s) => `
+              <div class="pipe-step-row">
+                <span class="pipe-step-tag">${escHtml(s.step)}</span>
                 <strong>${escHtml(s.title)}</strong>
-                <div class="small muted mt-4">${escHtml(s.detail)}</div>
-              </div>
-            </div>`).join('')}
+                <div class="muted">${escHtml(s.detail)}</div>
+              </div>`).join('')}
+          </div>
         </div>
       </div>` : '';
 
     // 4. Live Script Source Snippets
-    const showCode = !q || matchText('seal_firstboot_remote_tools', 'sanitize_board_stage', data.seal_script_snippet || '', data.sanitize_script_snippet || '');
+    const showCode = !q || matchText('seal_firstboot_remote_tools', 'sanitize_board_stage', data.script_path || '', data.sync_rule || '', data.seal_script_snippet || '', data.sanitize_script_snippet || '');
     const codeHtml = showCode ? `
       <div class="card">
         <div class="card-header">
           <div>
             <h3>四、当前服务器实际执行的封包清理脚本源码</h3>
-            <div class="small muted mt-4">实时截取自 <code>${escHtml(data.source_script || 'scripts/release_build.sh')}</code>（受双向同步规则约束，与独立打包脚本 <code>hw_export_rootfs</code> 保持一致）</div>
+            <div class="small muted mt-4">实时截取自 <code>${escHtml(data.script_path || 'scripts/release_build.sh')}</code>${data.sync_rule ? ` · ${escHtml(data.sync_rule)}` : ''}</div>
           </div>
         </div>
         <div class="card-body form-stack">
@@ -4508,12 +4544,18 @@
 
     const targetEl = step.selector ? document.querySelector(step.selector) : null;
     if (targetEl && typeof targetEl.scrollIntoView === 'function') {
-      try { targetEl.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' }); } catch (_) {}
+      try { targetEl.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' }); } catch (_) {}
     }
     requestAnimationFrame(() => {
-      positionTourElements(targetEl);
-      setTimeout(() => positionTourElements(targetEl), 220);
+      requestAnimationFrame(() => {
+        positionTourElements(step.selector ? document.querySelector(step.selector) : null);
+      });
     });
+    setTimeout(() => {
+      if (tourState.active && tourState.stepIdx === idx) {
+        positionTourElements(step.selector ? document.querySelector(step.selector) : null);
+      }
+    }, 260);
   }
 
   async function startOnboardingTour(manual = false) {
