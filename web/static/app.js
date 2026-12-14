@@ -649,6 +649,17 @@
     $('pf-clear-git-pass').checked = false;
     $('pf-clear-git-pass-wrap').classList.toggle('hidden', !hasPass);
 
+    const hasSmbPass = Boolean(state.user.has_smb_password);
+    $('pf-smb-server').value = prefs.smb_server || '';
+    $('pf-smb-user').value = prefs.smb_user || '';
+    const smbBadge = $('pf-smb-pass-badge');
+    smbBadge.textContent = hasSmbPass ? '已加密保存密码' : '未保存密码';
+    smbBadge.className = `badge ${hasSmbPass ? 'badge-success' : 'badge-neutral'}`;
+    $('pf-smb-pass').value = '';
+    $('pf-smb-pass').placeholder = hasSmbPass ? '已保存（留空保持不变，输入则覆盖）' : '输入个人 SMB 密码以保存';
+    $('pf-clear-smb-pass').checked = false;
+    $('pf-clear-smb-pass-wrap').classList.toggle('hidden', !hasSmbPass);
+
     const sel = $('pf-default-profile');
     sel.innerHTML = '<option value="">(不指定，按列表首项)</option>' + state.profiles.map((p) => {
       const ownerTag = p.owner ? ` (${p.owner})` : '';
@@ -673,10 +684,13 @@
         git_name: $('pf-git-name').value.trim(),
         git_email: $('pf-git-email').value.trim(),
         clear_git_http_password: $('pf-clear-git-pass').checked,
+        clear_smb_password: $('pf-clear-smb-pass').checked,
         preferences: {
           default_profile: $('pf-default-profile').value,
           default_board: $('pf-default-board').value.trim(),
           git_push_user: $('pf-git-push-user').value.trim(),
+          smb_server: $('pf-smb-server').value.trim(),
+          smb_user: $('pf-smb-user').value.trim(),
           build_uboot: $('pf-build-uboot').checked,
           build_kernel: $('pf-build-kernel').checked,
           sync_ko: $('pf-sync-ko').checked,
@@ -694,12 +708,15 @@
       };
       const newGitPass = $('pf-git-http-pass').value;
       if (newGitPass) reqBody.git_http_password = newGitPass;
+      const newSmbPass = $('pf-smb-pass').value;
+      if (newSmbPass) reqBody.smb_password = newSmbPass;
       const res = await api('/api/auth/preferences', {
         method: 'PUT',
         body: reqBody,
       });
       state.user = res.user;
       $('pf-git-http-pass').value = '';
+      $('pf-smb-pass').value = '';
       $('user-display').textContent = state.user.display_name || state.user.username;
       applyUserPreferencesToWizard();
       bmUpdateCredVisibility();
@@ -2954,6 +2971,7 @@
     if (mode === 'board-img') return '本地镜像导入';
     if (mode === 'from-git') return 'Git 离线还原';
     if (mode === 'init-base') return '建立分支底座';
+    if (mode === 'publish-smb') return '发布公用服务器';
     return mode || '-';
   }
 
@@ -3037,6 +3055,10 @@
     } else if (job.base_init_result && job.base_init_result.base_image) {
       const br = job.base_init_result;
       ab.innerHTML = `✓ 分支 <code>${escHtml(br.branch)}</code> 底座建立完成：<code>${escHtml(br.base_image)}</code> · 独立提交 <code>${escHtml(br.commit)}</code> · ${br.pushed ? '已推送至 origin' : '已提交至本地分支'} <button class="btn btn-secondary btn-xs" style="margin-left:10px" onclick="window._gotoWizard()">返回发布向导</button>`;
+      ab.classList.remove('hidden');
+    } else if (job.smb_publish_result && job.smb_publish_result.target_unc) {
+      const sr = job.smb_publish_result;
+      ab.innerHTML = `✓ 已发布到公用服务器：<code class="mono">${escHtml(sr.target_unc)}</code>（镜像: <code class="mono">${escHtml(sr.image_filename)}</code>${sr.changelog_filename ? ` · 日志: <code class="mono">${escHtml(sr.changelog_filename)}</code>` : ''}） <button class="btn btn-primary btn-xs" style="margin-left:10px" onclick="window._copyText('${escJsAttr(sr.target_unc)}','已复制公用服务器 Windows 路径')">复制 Windows 路径</button>`;
       ab.classList.remove('hidden');
     } else {
       ab.classList.add('hidden');
@@ -3243,6 +3265,14 @@
       }
     });
 
+    es.addEventListener('smb_publish_result', (e) => {
+      const payload = JSON.parse(e.data);
+      if (state.selectedJob) {
+        state.selectedJob.smb_publish_result = payload;
+        renderJobDetailHeader(state.selectedJob);
+      }
+    });
+
     es.addEventListener('done', (e) => {
       const payload = JSON.parse(e.data);
       if (state.selectedJob) {
@@ -3434,8 +3464,9 @@
                 ${a.board_host ? `· 板子: ${escHtml(a.board_host)}` : ''}
               </div>
             </div>
-            <div class="inline-action" style="gap:8px">
+            <div class="inline-action" style="gap:8px;flex-wrap:wrap">
               <span class="small mono muted">总计 ${formatBytes(a.total_bytes)}</span>
+              ${!a.is_backup && (a.files || []).length ? `<button type="button" class="btn btn-primary btn-xs" onclick="window._openSmbPublish('${escJsAttr(a.profile_safe)}','${escJsAttr(a.release)}','${escJsAttr(a.operator || '')}')">发布到公用服务器</button>` : ''}
               ${a.can_delete ? `<button type="button" class="btn btn-danger btn-xs" onclick="window._deleteArchive('${escJsAttr(a.profile_safe)}','${escJsAttr(a.release)}','${escJsAttr(formatBytes(a.total_bytes))}','${escJsAttr(a.operator || '')}')">${a.is_backup ? '删除备份' : '删除归档'}</button>` : ''}
             </div>
           </div>
@@ -4150,6 +4181,11 @@
       archEl.innerHTML = `分支 <code>${escHtml(br.branch)}</code> 底座已就绪：<code>${escHtml(br.base_image)}</code> (${escHtml(br.commit)})`;
       archEl.classList.remove('hidden');
       gotoArchBtn.classList.add('hidden');
+    } else if (job.smb_publish_result && job.smb_publish_result.target_unc) {
+      const sr = job.smb_publish_result;
+      archEl.innerHTML = `公用服务器路径：<code class="mono">${escHtml(sr.target_unc)}</code> · 镜像：<code class="mono">${escHtml(sr.image_filename)}</code> <button type="button" class="btn btn-primary btn-xs" style="margin-left:8px" onclick="window._copyText('${escJsAttr(sr.target_unc)}','已复制公用服务器 Windows 路径')">复制路径</button>`;
+      archEl.classList.remove('hidden');
+      gotoArchBtn.classList.add('hidden');
     } else {
       archEl.classList.add('hidden');
       gotoArchBtn.classList.add('hidden');
@@ -4689,6 +4725,618 @@
       if (tourState.stepIdx > 0) renderTourStep(tourState.stepIdx - 1);
     }
   });
+
+  // ---- 4-Step SMB Public Server Publish Wizard ----
+  const spState = {
+    archive: null,
+    step: 1,
+    browsed: null,       // last /api/smb/browse response
+    refsData: null,      // last /api/smb/suggest-names response
+    refsLoadedFor: '',
+    userEditedName: false,
+  };
+
+  function spShowError(msg) {
+    const el = $('sp-error');
+    if (!msg) {
+      el.classList.add('hidden');
+      el.textContent = '';
+    } else {
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+  }
+
+  function spRefreshCredSummary() {
+    const prefs = (state.user && state.user.preferences) || {};
+    const srv = $('sp-cred-server').value.trim() || prefs.smb_server || '';
+    const usr = $('sp-cred-user').value.trim() || prefs.smb_user || '';
+    const hasSaved = Boolean(state.user && state.user.has_smb_password);
+    const hasTemp = Boolean($('sp-cred-pass').value);
+    $('sp-cred-summary').textContent = (usr || srv) ? `${usr || '(未填用户)'}@${srv || '(未填服务器)'}` : '尚未配置个人 SMB 账号';
+    const b = $('sp-cred-badge');
+    if (hasTemp) {
+      b.textContent = '已输入新密码';
+      b.className = 'badge badge-info';
+    } else if (hasSaved) {
+      b.textContent = '个人凭据已加密保存';
+      b.className = 'badge badge-success';
+    } else {
+      b.textContent = '未保存密码';
+      b.className = 'badge badge-warn';
+    }
+  }
+
+  function spAuthPayload(includeSave = false) {
+    const body = {
+      server: $('sp-cred-server').value.trim(),
+      smb_user: $('sp-cred-user').value.trim(),
+      smb_password: $('sp-cred-pass').value,
+    };
+    if (includeSave) {
+      body.save_credentials = $('sp-cred-save').checked;
+    }
+    return body;
+  }
+
+  function spBuildChangelogPreviewText() {
+    const k = ($('sp-kernel-notes').value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+    const r = ($('sp-rootfs-notes').value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+    if (k && r) return `【Kernel 修改】\n${k}\n\n【Rootfs 修改】\n${r}`;
+    if (k) return `【Kernel 修改】\n${k}`;
+    if (r) return r;
+    return '(未填写发布日志内容，发布时将跳过日志上传)';
+  }
+
+  function spRenderChangelogPreview() {
+    const inc = $('sp-include-changelog').checked;
+    $('sp-changelog-fields').classList.toggle('hidden', !inc);
+    const fn = ($('sp-changelog-name').value || '更新日志.txt').trim() || '更新日志.txt';
+    $('sp-preview-fname').textContent = fn;
+    $('sp-changelog-preview').textContent = spBuildChangelogPreviewText();
+    spCheckConflicts();
+  }
+
+  function spGetSelectedExtraFiles() {
+    const out = [];
+    document.querySelectorAll('#sp-extra-files input[type="checkbox"]:checked').forEach((chk) => {
+      out.push(chk.value);
+    });
+    return out;
+  }
+
+  function spCheckConflicts() {
+    const warnEl = $('sp-conflict-warn');
+    if (!warnEl) return;
+    const existing = new Set(((spState.refsData && spState.refsData.existing_files) || []).map((f) => f.name));
+    if (!existing.size) {
+      warnEl.classList.add('hidden');
+      return;
+    }
+    const planned = [];
+    const rname = $('sp-remote-name').value.trim();
+    if (rname) planned.push(rname);
+    spGetSelectedExtraFiles().forEach((ef) => planned.push(ef));
+    if ($('sp-include-changelog').checked && spBuildChangelogPreviewText() !== '(未填写发布日志内容，发布时将跳过日志上传)') {
+      planned.push(($('sp-changelog-name').value || '更新日志.txt').trim() || '更新日志.txt');
+    }
+    const conflicts = planned.filter((nm) => existing.has(nm));
+    if (conflicts.length) {
+      $('sp-conflict-text').innerHTML = `<strong>⚠ 目标目录已存在同名文件：</strong><code>${escHtml(conflicts.join('、'))}</code>`;
+      warnEl.classList.remove('hidden');
+    } else {
+      warnEl.classList.add('hidden');
+    }
+  }
+
+  function spRenderDirList() {
+    const data = spState.browsed;
+    const listEl = $('sp-dir-list');
+    if (!data) return;
+    const q = ($('sp-dir-filter').value || '').trim().toLowerCase();
+    const curUnc = $('sp-unc-input').value.trim();
+
+    if (data.mode === 'shares') {
+      const shares = (data.shares || []).filter((s) => !q || s.name.toLowerCase().includes(q));
+      listEl.innerHTML = shares.length
+        ? shares.map((s) => `
+          <div class="sp-dir-row" data-share="${escHtml(s.name)}">
+            <div class="inline-action" style="gap:8px;min-width:0">
+              <span>🗂</span>
+              <strong class="mono">${escHtml(s.name)}</strong>
+              ${s.comment ? `<span class="small muted">${escHtml(s.comment)}</span>` : ''}
+            </div>
+            <span class="btn btn-ghost btn-xs">进入共享 →</span>
+          </div>`).join('')
+        : '<div class="muted small" style="padding:14px">未找到匹配的共享目录。</div>';
+      listEl.querySelectorAll('.sp-dir-row[data-share]').forEach((row) => {
+        row.addEventListener('click', () => {
+          const unc = `\\\\${data.server}\\${row.dataset.share}`;
+          $('sp-unc-input').value = unc;
+          spBrowse(unc);
+        });
+      });
+      return;
+    }
+
+    const dirs = (data.dirs || []).filter((d) => !q || d.name.toLowerCase().includes(q));
+    const files = (data.files || []).filter((f) => !q || f.name.toLowerCase().includes(q));
+    const rows = [];
+    dirs.forEach((d) => {
+      const childUnc = `${data.unc_path}\\${d.name}`;
+      const isSel = curUnc === childUnc;
+      rows.push(`
+        <div class="sp-dir-row ${isSel ? 'selected' : ''}" data-unc="${escHtml(childUnc)}">
+          <div class="inline-action" style="gap:8px;min-width:0;flex:1">
+            <span>📁</span>
+            <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(d.name)}">${escHtml(d.name)}</span>
+          </div>
+          <div class="inline-action" style="gap:8px;flex-shrink:0">
+            <span class="small muted mono">${escHtml(d.mtime || '')}</span>
+            <button type="button" class="btn btn-ghost btn-xs sp-enter-dir" data-unc="${escHtml(childUnc)}">打开</button>
+          </div>
+        </div>`);
+    });
+    files.forEach((f) => {
+      rows.push(`
+        <div class="sp-dir-row is-file">
+          <div class="inline-action" style="gap:8px;min-width:0;flex:1">
+            <span>📄</span>
+            <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(f.name)}">${escHtml(f.name)}</span>
+          </div>
+          <span class="small muted mono">${formatBytes(f.size_bytes)} · ${escHtml(f.mtime || '')}</span>
+        </div>`);
+    });
+    listEl.innerHTML = rows.length
+      ? rows.join('')
+      : '<div class="muted small" style="padding:14px">当前目录为空（可直接发布到此目录，或点击右上角「+ 新建文件夹」）。</div>';
+
+    listEl.querySelectorAll('.sp-dir-row[data-unc]').forEach((row) => {
+      row.addEventListener('click', () => {
+        $('sp-unc-input').value = row.dataset.unc;
+        spState.refsLoadedFor = '';
+        spRenderDirList();
+        $('sp-path-status').textContent = `已选定发布目录: ${row.dataset.unc}（双击可进入查看内部文件）`;
+      });
+      row.addEventListener('dblclick', () => {
+        $('sp-unc-input').value = row.dataset.unc;
+        spBrowse(row.dataset.unc);
+      });
+    });
+    listEl.querySelectorAll('.sp-enter-dir').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        $('sp-unc-input').value = btn.dataset.unc;
+        spBrowse(btn.dataset.unc);
+      });
+    });
+  }
+
+  async function spBrowse(targetUnc, saveCred = false) {
+    spShowError('');
+    const listEl = $('sp-dir-list');
+    listEl.innerHTML = '<div class="muted small" style="padding:14px">正在连接公用服务器并读取目录...</div>';
+    try {
+      const body = {
+        ...spAuthPayload(saveCred),
+        unc_path: (targetUnc || '').trim(),
+      };
+      const res = await api('/api/smb/browse', { method: 'POST', body });
+      if (res.user) {
+        state.user = res.user;
+        $('sp-cred-pass').value = '';
+      }
+      if (res.server && !$('sp-cred-server').value.trim()) {
+        $('sp-cred-server').value = res.server;
+      }
+      spRefreshCredSummary();
+      spState.browsed = res;
+      if (res.requested_unc && res.leaf_not_found) {
+        $('sp-unc-input').value = res.requested_unc;
+      } else if (res.unc_path) {
+        $('sp-unc-input').value = res.unc_path;
+      }
+
+      // Breadcrumbs
+      const bc = $('sp-breadcrumbs');
+      bc.innerHTML = (res.breadcrumbs || []).map((c, idx) => `
+        ${idx > 0 ? '<span class="muted">\\</span>' : ''}
+        <button type="button" class="fs-crumb" data-unc="${escHtml(c.unc)}">${escHtml(c.label)}</button>
+      `).join('');
+      bc.querySelectorAll('.fs-crumb').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          $('sp-unc-input').value = btn.dataset.unc;
+          spBrowse(btn.dataset.unc);
+        });
+      });
+
+      $('sp-up-btn').disabled = res.mode === 'shares';
+      $('sp-mkdir-btn').disabled = res.mode === 'shares';
+
+      const statusParts = [];
+      if (res.mode === 'shares') {
+        statusParts.push(`已连接 \\\\${res.server}，共 ${(res.shares || []).length} 个可用共享，请选择一个共享目录`);
+      } else if (res.leaf_not_found) {
+        statusParts.push(`ℹ 目标末级目录尚不存在（当前显示其上级目录内容）；可点击「+ 新建文件夹」立即创建，或直接下一步并在发布时自动创建。`);
+      } else if (!res.exists) {
+        statusParts.push(`ℹ 目标路径尚不存在，发布时将自动逐级创建。`);
+      } else {
+        const fc = (res.files || []).length;
+        const dc = (res.dirs || []).length;
+        statusParts.push(`✓ 目录已存在（${dc} 个子文件夹，${fc} 个文件）`);
+      }
+      if (res.free_bytes > 0) {
+        statusParts.push(`剩余空间 ${formatBytes(res.free_bytes)}`);
+      }
+      $('sp-path-status').textContent = statusParts.join(' · ');
+      spRenderDirList();
+    } catch (err) {
+      listEl.innerHTML = `<div class="muted small" style="padding:14px">无法读取目录：${escHtml(err.message)}</div>`;
+      spShowError(err.message);
+      if (err.message.includes('认证') || err.message.includes('用户名') || err.message.includes('密码')) {
+        $('sp-cred-editor').classList.remove('hidden');
+      }
+    }
+  }
+
+  async function spLoadReferences(force = false) {
+    const targetUnc = $('sp-unc-input').value.trim();
+    if (!targetUnc) return;
+    if (!force && spState.refsLoadedFor === targetUnc && spState.refsData) {
+      spRenderReferences();
+      return;
+    }
+    const refBox = $('sp-ref-list');
+    refBox.innerHTML = '<div class="muted small">正在扫描上一级目录的历史镜像命名作为参考...</div>';
+    spShowError('');
+    try {
+      const a = spState.archive || {};
+      const res = await api('/api/smb/suggest-names', {
+        method: 'POST',
+        body: {
+          ...spAuthPayload(false),
+          target_unc: targetUnc,
+          fallback_stem: a.kernel_branch || a.profile_name || 'update',
+        },
+      });
+      spState.refsData = res;
+      spState.refsLoadedFor = targetUnc;
+      if (res.target_unc) $('sp-unc-input').value = res.target_unc;
+      if (!spState.userEditedName || force) {
+        $('sp-remote-name').value = res.suggested_filename || '';
+      }
+      spRenderReferences();
+      spCheckConflicts();
+    } catch (err) {
+      refBox.innerHTML = `<div class="small" style="color:var(--danger-fg)">参考扫描失败：${escHtml(err.message)}</div>`;
+      spShowError(err.message);
+    }
+  }
+
+  function spRenderReferences() {
+    const res = spState.refsData;
+    const refBox = $('sp-ref-list');
+    if (!res) return;
+    $('sp-ref-parent').textContent = res.parent_unc
+      ? `参考目录: ${res.parent_unc}${res.target_exists ? '' : '（目标发布文件夹将于发布时自动创建）'}`
+      : '';
+    const refs = res.references || [];
+    if (!refs.length) {
+      refBox.innerHTML = '<div class="muted small">上一级目录下未扫描到历史 .img 镜像文件，已按分支/日期生成默认名称，可直接自定义。</div>';
+      return;
+    }
+    refBox.innerHTML = refs.map((r) => `
+      <div class="sp-ref-row">
+        <div style="min-width:0;flex:1">
+          <div class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(r.filename)}">
+            <strong>${escHtml(r.filename)}</strong>
+          </div>
+          <div class="small muted">目录: ${escHtml(r.folder)} · ${formatBytes(r.size_bytes)} · ${escHtml(r.mtime || '')}</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-xs sp-use-ref" data-suggested="${escHtml(r.suggested)}">套用 (${escHtml(r.suggested)})</button>
+      </div>`).join('');
+    refBox.querySelectorAll('.sp-use-ref').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('sp-remote-name').value = btn.dataset.suggested;
+        spState.userEditedName = true;
+        spCheckConflicts();
+        showToast(`已套用命名: ${btn.dataset.suggested}`);
+      });
+    });
+  }
+
+  function spRenderReview() {
+    const a = spState.archive || {};
+    const targetUnc = $('sp-unc-input').value.trim();
+    const srcFile = $('sp-source-file').value;
+    const srcObj = (a.files || []).find((f) => f.name === srcFile);
+    const remoteName = $('sp-remote-name').value.trim();
+    const extras = spGetSelectedExtraFiles();
+    const incLog = $('sp-include-changelog').checked;
+    const logName = ($('sp-changelog-name').value || '更新日志.txt').trim() || '更新日志.txt';
+    const logPreview = spBuildChangelogPreviewText();
+    const prefs = (state.user && state.user.preferences) || {};
+    const smbUser = $('sp-cred-user').value.trim() || prefs.smb_user || '-';
+    const willCreateDir = spState.refsData && !spState.refsData.target_exists;
+    const overwrite = $('sp-overwrite').checked;
+
+    $('sp-review-box').innerHTML = `
+      <div class="review-card">
+        <div class="review-card-head">
+          <strong>发布目标与账号</strong>
+          <button type="button" class="btn btn-ghost btn-xs sp-jump" data-goto="1">修改</button>
+        </div>
+        <div class="review-row"><span class="review-key">目标目录 (UNC)</span><span class="review-val mono">${escHtml(targetUnc)}</span></div>
+        <div class="review-row"><span class="review-key">目录状态</span><span class="review-val">${willCreateDir ? '尚不存在（发布时自动创建）' : '已存在'}</span></div>
+        <div class="review-row"><span class="review-key">使用个人 SMB 账号</span><span class="review-val mono">${escHtml(smbUser)}</span></div>
+      </div>
+
+      <div class="review-card">
+        <div class="review-card-head">
+          <strong>上传文件与重命名</strong>
+          <button type="button" class="btn btn-ghost btn-xs sp-jump" data-goto="2">修改</button>
+        </div>
+        <div class="review-row"><span class="review-key">本地归档来源</span><span class="review-val mono">${escHtml(`${a.profile_name} / ${a.release} / ${srcFile}`)} ${srcObj ? `(${formatBytes(srcObj.size_bytes)})` : ''}</span></div>
+        <div class="review-row"><span class="review-key">发布后文件名</span><span class="review-val mono">${escHtml(remoteName)}</span></div>
+        ${extras.length ? `<div class="review-row"><span class="review-key">附加文件</span><span class="review-val mono">${escHtml(extras.join(', '))}</span></div>` : ''}
+        ${overwrite ? '<div class="review-row"><span class="review-key">同名覆盖</span><span class="review-val" style="color:var(--warn-fg)">已确认允许覆盖同名文件</span></div>' : ''}
+      </div>
+
+      <div class="review-card">
+        <div class="review-card-head">
+          <strong>发布日志 (${escHtml(incLog ? logName : '不上传')})</strong>
+          <button type="button" class="btn btn-ghost btn-xs sp-jump" data-goto="3">修改</button>
+        </div>
+        <div class="review-msg-box">${incLog ? escHtml(logPreview) : '<span class="muted">已取消上传更新日志</span>'}</div>
+      </div>`;
+
+    $('sp-review-box').querySelectorAll('.sp-jump').forEach((btn) => {
+      btn.addEventListener('click', () => spSetStep(Number(btn.dataset.goto)));
+    });
+  }
+
+  async function spSetStep(step) {
+    const s = Math.max(1, Math.min(4, Number(step) || 1));
+    spShowError('');
+    if (s >= 2) {
+      const unc = $('sp-unc-input').value.trim();
+      const parts = unc.replace(/\//g, '\\').replace(/^\\+/, '').split('\\').filter(Boolean);
+      if (!unc || parts.length < 2) {
+        spShowError('请先在步骤 1 选择或粘贴有效的公用服务器目标目录（至少包含服务器地址与共享名，例如 \\\\192.168.x.x\\共享名\\目录）。');
+        return;
+      }
+    }
+    if (s >= 3) {
+      if (!$('sp-remote-name').value.trim()) {
+        spShowError('请先在步骤 2 填写发布后的镜像文件名。');
+        return;
+      }
+    }
+    spState.step = s;
+    document.querySelectorAll('#sp-stepper .sp-step-btn').forEach((b) => {
+      const n = Number(b.dataset.step);
+      b.classList.toggle('active', n === s);
+      b.classList.toggle('done', n < s);
+    });
+    document.querySelectorAll('#smb-publish-modal .sp-pane').forEach((p) => {
+      p.classList.toggle('active', Number(p.dataset.step) === s);
+    });
+    $('sp-prev-btn').disabled = s === 1;
+    $('sp-next-btn').classList.toggle('hidden', s === 4);
+    $('sp-submit-btn').classList.toggle('hidden', s !== 4);
+
+    const hintMap = {
+      1: '步骤 1/4：支持粘贴 Windows 路径或浏览/新建目录',
+      2: '步骤 2/4：已参考同级目录镜像命名，可修改日期或自定义',
+      3: '步骤 3/4：Kernel 可留空，Rootfs 已预填本次归档提交说明',
+      4: '步骤 4/4：确认无误后将在后台上传，完成后自动强提醒',
+    };
+    $('sp-footer-hint').textContent = hintMap[s] || '';
+
+    if (s === 2) {
+      await spLoadReferences(false);
+    } else if (s === 3) {
+      spRenderChangelogPreview();
+    } else if (s === 4) {
+      spRenderReview();
+    }
+  }
+
+  async function openSmbPublishModal(archive) {
+    if (!archive) return;
+    spState.archive = archive;
+    spState.step = 1;
+    spState.browsed = null;
+    spState.refsData = null;
+    spState.refsLoadedFor = '';
+    spState.userEditedName = false;
+    spShowError('');
+
+    $('sp-modal-title').textContent = `发布归档：${archive.profile_name} / ${archive.release}`;
+    $('sp-modal-sub').textContent = `Kernel: ${archive.kernel_branch || '-'} @ ${archive.kernel_commit || '-'} · ROOTFS: ${archive.repo_branch || '-'} @ ${archive.repo_commit || '-'}`;
+
+    const prefs = (state.user && state.user.preferences) || {};
+    $('sp-cred-server').value = prefs.smb_server || '';
+    $('sp-cred-user').value = prefs.smb_user || '';
+    $('sp-cred-pass').value = '';
+    $('sp-cred-save').checked = true;
+    const hasSavedCred = Boolean(prefs.smb_user && state.user && state.user.has_smb_password);
+    $('sp-cred-editor').classList.toggle('hidden', hasSavedCred);
+    spRefreshCredSummary();
+
+    const initUnc = prefs.smb_last_path || (prefs.smb_server ? `\\\\${prefs.smb_server}` : '');
+    $('sp-unc-input').value = initUnc;
+    $('sp-dir-filter').value = '';
+    $('sp-path-status').textContent = '';
+
+    // Populate source files (default update.img if present)
+    const files = archive.files || [];
+    const primaryCandidates = files.filter((f) => /\.(img|ext4|7z|zip|zst)$/i.test(f.name));
+    const selList = primaryCandidates.length ? primaryCandidates : files;
+    const srcSel = $('sp-source-file');
+    srcSel.innerHTML = selList.map((f) => `<option value="${escHtml(f.name)}">${escHtml(f.name)} (${formatBytes(f.size_bytes)})</option>`).join('');
+    const defPrimary = selList.find((f) => f.name === 'update.img') || selList[0];
+    if (defPrimary) srcSel.value = defPrimary.name;
+
+    // Extra optional files (e.g. rootfs.ext4, SHA256SUMS)
+    const extras = files.filter((f) => f.name !== (defPrimary && defPrimary.name) && /^(rootfs\.ext4|SHA256SUMS|buildinfo_entry\.txt)$/i.test(f.name));
+    const exWrap = $('sp-extra-files-wrap');
+    if (extras.length) {
+      $('sp-extra-files').innerHTML = extras.map((f) => `
+        <label class="inline-check small">
+          <input type="checkbox" value="${escHtml(f.name)}" />
+          <span class="mono">${escHtml(f.name)} (${formatBytes(f.size_bytes)})</span>
+        </label>`).join('');
+      $('sp-extra-files').querySelectorAll('input').forEach((chk) => {
+        chk.addEventListener('change', spCheckConflicts);
+      });
+      exWrap.classList.remove('hidden');
+    } else {
+      $('sp-extra-files').innerHTML = '';
+      exWrap.classList.add('hidden');
+    }
+
+    $('sp-remote-name').value = '';
+    $('sp-overwrite').checked = false;
+    $('sp-conflict-warn').classList.add('hidden');
+
+    // Step 3 changelog defaults: Kernel blank, Rootfs prefilled from archive commit_message
+    $('sp-include-changelog').checked = true;
+    $('sp-changelog-name').value = '更新日志.txt';
+    $('sp-kernel-ref').textContent = archive.kernel_branch
+      ? `参考分支: ${archive.kernel_branch}${archive.kernel_commit ? ` @ ${archive.kernel_commit}` : ''}`
+      : '（无 SDK Kernel 信息）';
+    $('sp-rootfs-ref').textContent = archive.repo_branch
+      ? `来源分支: ${archive.repo_branch}${archive.repo_commit ? ` @ ${archive.repo_commit}` : ''}`
+      : '（来源于当前归档提交说明）';
+    $('sp-kernel-notes').value = '';
+    $('sp-rootfs-notes').value = archive.commit_message || '';
+    spRenderChangelogPreview();
+
+    $('smb-publish-modal').classList.remove('hidden');
+    await spSetStep(1);
+    if (hasSavedCred && initUnc) {
+      spBrowse(initUnc, false);
+    }
+  }
+
+  window._openSmbPublish = (profileSafe, release, operator) => {
+    const found = (state.archivesItems || []).find(
+      (a) => a.profile_safe === profileSafe && a.release === release && (a.operator || '') === (operator || '')
+    );
+    if (!found) {
+      showToast('未找到对应归档条目，请先刷新列表', 'err');
+      return;
+    }
+    openSmbPublishModal(found);
+  };
+
+  $('sp-close').addEventListener('click', () => $('smb-publish-modal').classList.add('hidden'));
+  $('sp-toggle-cred-btn').addEventListener('click', () => $('sp-cred-editor').classList.toggle('hidden'));
+  ['sp-cred-server', 'sp-cred-user', 'sp-cred-pass'].forEach((id) => {
+    $(id).addEventListener('input', spRefreshCredSummary);
+  });
+  $('sp-cred-connect-btn').addEventListener('click', () => {
+    const srv = $('sp-cred-server').value.trim();
+    const cur = $('sp-unc-input').value.trim();
+    spBrowse(cur || (srv ? `\\\\${srv}` : ''), $('sp-cred-save').checked);
+  });
+  $('sp-unc-go').addEventListener('click', () => spBrowse($('sp-unc-input').value.trim(), false));
+  $('sp-unc-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      spBrowse($('sp-unc-input').value.trim(), false);
+    }
+  });
+  $('sp-dir-filter').addEventListener('input', spRenderDirList);
+  $('sp-up-btn').addEventListener('click', () => {
+    if (spState.browsed && spState.browsed.parent_unc) {
+      $('sp-unc-input').value = spState.browsed.parent_unc;
+      spBrowse(spState.browsed.parent_unc);
+    }
+  });
+  $('sp-mkdir-btn').addEventListener('click', async () => {
+    if (!spState.browsed || spState.browsed.mode === 'shares') {
+      showToast('请先进入具体的共享目录再新建文件夹', 'warn');
+      return;
+    }
+    const todayPrefix = (() => {
+      const d = new Date();
+      return String(d.getFullYear()).slice(-2) + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+    })();
+    const name = prompt(`在 ${spState.browsed.unc_path} 下新建文件夹：`, `${todayPrefix}_`);
+    if (!name || !name.trim()) return;
+    spShowError('');
+    try {
+      const res = await api('/api/smb/mkdir', {
+        method: 'POST',
+        body: {
+          ...spAuthPayload(false),
+          parent_unc: spState.browsed.unc_path,
+          name: name.trim(),
+        },
+      });
+      showToast(`已在公用服务器创建目录: ${res.name}`);
+      $('sp-unc-input').value = res.unc_path;
+      spState.refsLoadedFor = '';
+      await spBrowse(res.unc_path);
+    } catch (err) {
+      spShowError(err.message);
+    }
+  });
+  $('sp-rescan-refs-btn').addEventListener('click', () => spLoadReferences(true));
+  $('sp-remote-name').addEventListener('input', () => {
+    spState.userEditedName = true;
+    spCheckConflicts();
+  });
+  ['sp-include-changelog', 'sp-changelog-name', 'sp-kernel-notes', 'sp-rootfs-notes'].forEach((id) => {
+    $(id).addEventListener('input', spRenderChangelogPreview);
+    $(id).addEventListener('change', spRenderChangelogPreview);
+  });
+  document.querySelectorAll('#sp-stepper .sp-step-btn').forEach((btn) => {
+    btn.addEventListener('click', () => spSetStep(Number(btn.dataset.step)));
+  });
+  $('sp-prev-btn').addEventListener('click', () => spSetStep(spState.step - 1));
+  $('sp-next-btn').addEventListener('click', () => spSetStep(spState.step + 1));
+
+  $('sp-submit-btn').addEventListener('click', () => withBusyButton($('sp-submit-btn'), '启动发布中...', async () => {
+    spShowError('');
+    const a = spState.archive;
+    if (!a) return;
+    const targetUnc = $('sp-unc-input').value.trim();
+    const remoteName = $('sp-remote-name').value.trim();
+    if (!targetUnc || !remoteName) {
+      spShowError('请确认目标发布目录与发布镜像文件名均已填写。');
+      return;
+    }
+    try {
+      const res = await api('/api/smb/publish', {
+        method: 'POST',
+        body: {
+          ...spAuthPayload(true),
+          profile: a.profile_safe,
+          release: a.release,
+          operator: a.operator || '',
+          source_file: $('sp-source-file').value,
+          extra_files: spGetSelectedExtraFiles(),
+          target_unc: targetUnc,
+          remote_image_name: remoteName,
+          include_changelog: $('sp-include-changelog').checked,
+          changelog_filename: ($('sp-changelog-name').value || '更新日志.txt').trim() || '更新日志.txt',
+          kernel_notes: $('sp-kernel-notes').value,
+          rootfs_notes: $('sp-rootfs-notes').value,
+          overwrite: $('sp-overwrite').checked,
+        },
+      });
+      if (res.user) state.user = res.user;
+      $('sp-cred-pass').value = '';
+      $('smb-publish-modal').classList.add('hidden');
+      showToast(`已启动公用服务器发布任务 #${res.job.id}`);
+      switchView('jobs', { jobId: res.job.id });
+    } catch (err) {
+      spShowError(err.message);
+    }
+  }));
 
   boot();
 })();

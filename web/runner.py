@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .auth import chown_to_invoker, now_iso
 from .inspector import Inspector, can_operate_repo, chown_to_user, probe_resource_lock, write_git_askpass_script
+from . import smb_client
 
 EVENT_MARKER = "@@RK_EVENT@@"
 
@@ -49,6 +50,11 @@ STAGE_LABELS = {
     "base_write_config": "写入 base.conf 与 LFS 规则",
     "base_git_commit": "Git LFS 校验与独立提交",
     "base_git_push": "推送分支与 LFS 到远端",
+    "smb_check": "校验公用服务器与目录",
+    "smb_mkdir": "准备目标发布目录",
+    "smb_upload_img": "上传系统镜像",
+    "smb_upload_log": "生成并上传更新日志",
+    "smb_verify": "远端完整性校验",
     "done": "已完成",
 }
 
@@ -96,6 +102,7 @@ class Job:
         self.archive_info: Optional[Dict[str, Any]] = None
         self.diff_summary: Optional[Dict[str, Any]] = None
         self.base_init_result: Optional[Dict[str, Any]] = None
+        self.smb_publish_result: Optional[Dict[str, Any]] = None
         self.cancel_requested = False
 
         self._lock = threading.Lock()
@@ -133,6 +140,7 @@ class Job:
                 "archive_info": self.archive_info,
                 "diff_summary": self.diff_summary,
                 "base_init_result": self.base_init_result,
+                "smb_publish_result": self.smb_publish_result,
                 "has_log": self.log_path.is_file() or bool(self._log_chunks),
             }
 
@@ -173,6 +181,7 @@ class Job:
                 "archive_info": self.archive_info,
                 "diff_summary": self.diff_summary,
                 "base_init_result": self.base_init_result,
+                "smb_publish_result": self.smb_publish_result,
             }
             if self._log_chunks:
                 log_text = "".join(self._log_chunks)
@@ -282,6 +291,14 @@ class Job:
                     "pushed": bool(payload.get("pushed", False)),
                 }
                 self._broadcast_locked({"event": "base_init_result", "data": self.base_init_result})
+            elif etype == "smb_publish_result":
+                self.smb_publish_result = {
+                    "target_unc": str(payload.get("target_unc", "")),
+                    "image_filename": str(payload.get("image_filename", "")),
+                    "changelog_filename": str(payload.get("changelog_filename", "")),
+                    "uploaded_files": list(payload.get("uploaded_files", [])),
+                }
+                self._broadcast_locked({"event": "smb_publish_result", "data": self.smb_publish_result})
             elif etype == "cancelled":
                 self.cancel_requested = True
 
@@ -368,6 +385,8 @@ class Job:
                     "exit_code": self.exit_code,
                     "ended_at": self.ended_at,
                     "archive_info": self.archive_info,
+                    "base_init_result": self.base_init_result,
+                    "smb_publish_result": self.smb_publish_result,
                 },
             })
 
@@ -440,6 +459,8 @@ class JobManager:
                 job.exit_code = rec.get("exit_code")
                 job.archive_info = rec.get("archive_info")
                 job.diff_summary = rec.get("diff_summary")
+                job.base_init_result = rec.get("base_init_result")
+                job.smb_publish_result = rec.get("smb_publish_result")
                 self._jobs[jid] = job
                 self._history_order.append(jid)
             # Compact oversized jobs.jsonl on startup to keep latest 200 unique jobs
@@ -1072,6 +1093,308 @@ class JobManager:
             except Exception:
                 pass
             shutil.rmtree(str(secret_dir), ignore_errors=True)
+            chown_to_invoker(job.log_path)
+            job.finish(rc)
+            self._persist_job(job)
+
+    def start_smb_publish_job(
+        self,
+        params: Dict[str, Any],
+        user: Dict[str, Any],
+        smb_username: str,
+        smb_password: str,
+        default_server: str = "",
+    ) -> Job:
+        if not smb_client.smbclient_available():
+            raise RuntimeError("宿主机未安装 smbclient 工具，无法发布到公用服务器")
+
+        profile_safe = str(params.get("profile") or "").strip()
+        release = str(params.get("release") or "").strip()
+        archive_operator = str(params.get("operator") or "").strip()
+        source_file = str(params.get("source_file") or "").strip()
+        target_unc_raw = str(params.get("target_unc") or "").strip()
+        remote_image_name = str(params.get("remote_image_name") or "").strip()
+        changelog_filename = str(params.get("changelog_filename") or "更新日志.txt").strip() or "更新日志.txt"
+        kernel_notes = str(params.get("kernel_notes") or "")
+        rootfs_notes = str(params.get("rootfs_notes") or "")
+        include_changelog = bool(params.get("include_changelog", True))
+        extra_files_req = params.get("extra_files") if isinstance(params.get("extra_files"), list) else []
+        overwrite = bool(params.get("overwrite", False))
+
+        if not profile_safe or not release or not source_file:
+            raise ValueError("缺少归档来源信息（profile / release / source_file）")
+        if not target_unc_raw:
+            raise ValueError("请指定公用服务器目标发布目录")
+        if not remote_image_name:
+            raise ValueError("请填写发布后的镜像文件名")
+        if not smb_username:
+            raise ValueError("未配置个人 SMB 账号，请先填写您的公用服务器账号与密码")
+
+        parsed = smb_client.parse_unc_path(target_unc_raw, default_server=default_server)
+        if not parsed["server"] or not parsed["share"]:
+            raise ValueError("目标路径必须包含服务器地址与共享名称（例如 \\\\192.168.x.x\\共享名\\目录）")
+
+        remote_image_name = smb_client._validate_segment(remote_image_name)
+        changelog_filename = smb_client._validate_segment(changelog_filename)
+
+        # Resolve and verify local archive permissions & file existence
+        primary_path = self.inspector.resolve_archive_file(
+            profile_safe, release, source_file, user=user, operator=archive_operator
+        )
+        extra_resolved: List[Tuple[Path, str]] = []
+        for ef in extra_files_req:
+            ef_name = str(ef or "").strip()
+            if not ef_name or ef_name == source_file:
+                continue
+            ep = self.inspector.resolve_archive_file(
+                profile_safe, release, ef_name, user=user, operator=archive_operator
+            )
+            extra_resolved.append((ep, smb_client._validate_segment(ef_name)))
+
+        changelog_text = smb_client.format_changelog_text(kernel_notes, rootfs_notes) if include_changelog else ""
+        if include_changelog and not changelog_text.strip():
+            include_changelog = False
+
+        # Find profile display info
+        prof_name = profile_safe
+        prof_vis = "public"
+        prof_owner = ""
+        for p in self.inspector.list_profiles(user=user):
+            if p.get("profile_safe") == profile_safe or p.get("id") == profile_safe:
+                prof_name = p.get("PROFILE_NAME") or profile_safe
+                prof_vis = p.get("visibility", "public")
+                prof_owner = p.get("owner", "")
+                break
+
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        job_id = f"{stamp}_{uuid.uuid4().hex[:6]}"
+        log_path = self.logs_dir / f"{job_id}.log"
+        target_unc = parsed["unc_path"]
+        cmd_display = (
+            f"smb-publish {profile_safe}/{release}/{source_file} -> "
+            f"{target_unc}\\{remote_image_name} (SMB 用户: {smb_username})"
+        )
+        summary_msg = f"发布至 {target_unc}\\{remote_image_name}"
+
+        job = Job(
+            job_id=job_id,
+            profile_id=profile_safe,
+            profile_name=prof_name,
+            mode="publish-smb",
+            dry_run=False,
+            operator=user["username"],
+            operator_display=user.get("display_name") or user["username"],
+            git_author="",
+            board_host=target_unc,
+            commit_msg=summary_msg,
+            cmd_display=cmd_display,
+            log_path=log_path,
+            profile_visibility=prof_vis,
+            profile_owner=prof_owner,
+        )
+        job.stage = "smb_check"
+        job.stages_history = [{"stage": "smb_check", "label": STAGE_LABELS["smb_check"], "ts": now_iso()}]
+
+        with self._lock:
+            self._jobs[job_id] = job
+            self._history_order.append(job_id)
+        self._persist_job(job)
+
+        ctx_cfg = {
+            "server": parsed["server"],
+            "share": parsed["share"],
+            "rel_parts": parsed["rel_parts"],
+            "target_unc": target_unc,
+            "primary_path": primary_path,
+            "remote_image_name": remote_image_name,
+            "extra_resolved": extra_resolved,
+            "include_changelog": include_changelog,
+            "changelog_filename": changelog_filename,
+            "changelog_text": changelog_text,
+            "overwrite": overwrite,
+            "smb_username": smb_username,
+            "smb_password": smb_password,
+        }
+        t = threading.Thread(
+            target=self._run_smb_publish_thread,
+            args=(job, ctx_cfg),
+            daemon=True,
+        )
+        t.start()
+        return job
+
+    def _run_smb_publish_thread(self, job: Job, cfg: Dict[str, Any]) -> None:
+        rc = 1
+        tmp_dir: Optional[Path] = None
+        try:
+            with open(job.log_path, "w", encoding="utf-8", errors="replace") as log_fh:
+                def emit(msg: str) -> None:
+                    job.append_log(msg, log_fh)
+
+                def set_stage(st: str) -> None:
+                    job.handle_structured_event({"type": "stage", "stage": st})
+
+                server = cfg["server"]
+                share = cfg["share"]
+                rel_parts = cfg["rel_parts"]
+                target_unc = cfg["target_unc"]
+                smb_user = cfg["smb_username"]
+                smb_pass = cfg["smb_password"]
+                primary_path: Path = cfg["primary_path"]
+                remote_image_name: str = cfg["remote_image_name"]
+                extra_resolved: List[Tuple[Path, str]] = cfg["extra_resolved"]
+                include_changelog: bool = cfg["include_changelog"]
+                changelog_filename: str = cfg["changelog_filename"]
+                changelog_text: str = cfg["changelog_text"]
+                overwrite: bool = cfg["overwrite"]
+
+                emit(
+                    f"\x1b[36m[Web 发布任务 #{job.id}]\x1b[0m 操作人: {job.operator_display} ({job.operator})\n"
+                    f"\x1b[36m[目标路径]\x1b[0m {target_unc}\n"
+                    f"\x1b[36m[SMB 账号]\x1b[0m {smb_user} (个人加密凭据)\n"
+                    f"------------------------------------------------------------\n"
+                )
+
+                # 1. Check remote directory & overwrite conflicts
+                set_stage("smb_check")
+                emit("==> [1/5] 校验公用服务器连通性、权限与目标目录状态...\n")
+                dinfo = smb_client.list_dir(server, share, rel_parts, smb_user, smb_pass)
+                if dinfo.get("exists"):
+                    existing_names = {f["name"] for f in dinfo.get("files", [])}
+                    planned = [remote_image_name] + [rn for _, rn in extra_resolved]
+                    if include_changelog:
+                        planned.append(changelog_filename)
+                    conflicts = [nm for nm in planned if nm in existing_names]
+                    if conflicts and not overwrite:
+                        raise RuntimeError(
+                            f"目标目录已存在同名文件 ({', '.join(conflicts)})，且未勾选「覆盖同名文件」，已取消发布以防误覆盖！"
+                        )
+                    if conflicts:
+                        emit(f"  ⚠ 目标目录已存在同名文件: {', '.join(conflicts)}（已确认覆盖）\n")
+                    else:
+                        emit(f"  ✓ 目标目录已存在，无同名文件冲突\n")
+                else:
+                    emit("  ℹ 目标目录尚不存在，将在下一步自动逐级创建\n")
+
+                # Check remote disk free space if reported
+                free_b = int(dinfo.get("free_bytes") or 0)
+                need_b = primary_path.stat().st_size + sum(p.stat().st_size for p, _ in extra_resolved)
+                if free_b > 0 and free_b < need_b + 64 * 1024 * 1024:
+                    raise RuntimeError(
+                        f"公用服务器剩余空间不足：需 {need_b / (1024**3):.2f} GB，当前仅剩 {free_b / (1024**3):.2f} GB"
+                    )
+                if free_b > 0:
+                    emit(f"  ✓ 公用服务器剩余空间充足: {free_b / (1024**3):.1f} GB（本次预计上传 {need_b / (1024**3):.2f} GB）\n")
+
+                if job.cancel_requested:
+                    raise RuntimeError("用户已中止任务")
+
+                # 2. Ensure target directory exists
+                set_stage("smb_mkdir")
+                if not dinfo.get("exists"):
+                    emit(f"\n==> [2/5] 创建目标目录: {target_unc} ...\n")
+                    smb_client.mkdir_p(server, share, rel_parts, smb_user, smb_pass)
+                    emit("  ✓ 目标目录创建成功\n")
+                else:
+                    emit("\n==> [2/5] 目标目录已就绪，跳过创建。\n")
+
+                # 3. Upload primary image file
+                set_stage("smb_upload_img")
+                img_mb = primary_path.stat().st_size / (1024 ** 2)
+                emit(f"\n==> [3/5] 上传系统镜像: {primary_path.name} -> {remote_image_name} ({img_mb:.1f} MB)...\n")
+                uploaded_files: List[Dict[str, Any]] = []
+                res_img = smb_client.upload_file_with_progress(
+                    server=server,
+                    share=share,
+                    rel_parts=rel_parts,
+                    local_file=primary_path,
+                    remote_name=remote_image_name,
+                    username=smb_user,
+                    password=smb_pass,
+                    on_log=emit,
+                    cancel_check=lambda: job.cancel_requested,
+                )
+                uploaded_files.append(res_img)
+                emit(
+                    f"  \x1b[32m✓ 镜像上传并校验完成:\x1b[0m {remote_image_name} "
+                    f"({res_img['size_bytes']} bytes, 耗时 {res_img['elapsed_sec']}s, 平均 {res_img['speed_mb_s']} MB/s)\n"
+                )
+
+                for ep, rn in extra_resolved:
+                    if job.cancel_requested:
+                        raise RuntimeError("用户已中止任务")
+                    emit(f"  正在上传附加文件: {ep.name} -> {rn} ({ep.stat().st_size / (1024**2):.2f} MB)...\n")
+                    res_ex = smb_client.upload_file_with_progress(
+                        server=server,
+                        share=share,
+                        rel_parts=rel_parts,
+                        local_file=ep,
+                        remote_name=rn,
+                        username=smb_user,
+                        password=smb_pass,
+                        on_log=emit,
+                        cancel_check=lambda: job.cancel_requested,
+                    )
+                    uploaded_files.append(res_ex)
+                    emit(f"  ✓ 附加文件完成: {rn} ({res_ex['size_bytes']} bytes)\n")
+
+                # 4. Generate & upload changelog
+                set_stage("smb_upload_log")
+                actual_cl_name = ""
+                if include_changelog and changelog_text.strip():
+                    emit(f"\n==> [4/5] 生成并上传发布日志: {changelog_filename} ...\n")
+                    tmp_dir = Path(tempfile.mkdtemp(prefix="rk_smb_log_", dir="/tmp"))
+                    cl_file = tmp_dir / changelog_filename
+                    cl_file.write_bytes(changelog_text.encode("utf-8"))
+                    res_cl = smb_client.upload_file_with_progress(
+                        server=server,
+                        share=share,
+                        rel_parts=rel_parts,
+                        local_file=cl_file,
+                        remote_name=changelog_filename,
+                        username=smb_user,
+                        password=smb_pass,
+                        on_log=emit,
+                        cancel_check=lambda: job.cancel_requested,
+                    )
+                    uploaded_files.append(res_cl)
+                    actual_cl_name = changelog_filename
+                    emit(f"  \x1b[32m✓ 更新日志已上传:\x1b[0m {changelog_filename} ({res_cl['size_bytes']} bytes)\n")
+                else:
+                    emit("\n==> [4/5] 未填写发布日志，跳过更新日志上传。\n")
+
+                # 5. Final listing verification
+                set_stage("smb_verify")
+                emit("\n==> [5/5] 远端目标目录最终核验...\n")
+                final_dir = smb_client.list_dir(server, share, rel_parts, smb_user, smb_pass)
+                for f in final_dir.get("files", []):
+                    emit(f"  • {f['name']}  ({f['size_bytes']} bytes, {f['mtime']})\n")
+
+                job.handle_structured_event({
+                    "type": "smb_publish_result",
+                    "target_unc": target_unc,
+                    "image_filename": remote_image_name,
+                    "changelog_filename": actual_cl_name,
+                    "uploaded_files": uploaded_files,
+                })
+                emit(
+                    f"\n------------------------------------------------------------\n"
+                    f"\x1b[32m✓ 发布到公用服务器全部完成！\x1b[0m\n"
+                    f"  Windows 路径: {target_unc}\n"
+                    f"  镜像文件    : {remote_image_name}\n"
+                    + (f"  更新日志    : {actual_cl_name}\n" if actual_cl_name else "")
+                )
+                rc = 0
+        except Exception as exc:
+            try:
+                with open(job.log_path, "a", encoding="utf-8", errors="replace") as efh:
+                    job.append_log(f"\n\x1b[31m[公用服务器发布失败]\x1b[0m {exc}\n", efh)
+            except Exception:
+                pass
+            rc = 1
+        finally:
+            if tmp_dir:
+                shutil.rmtree(str(tmp_dir), ignore_errors=True)
             chown_to_invoker(job.log_path)
             job.finish(rc)
             self._persist_job(job)

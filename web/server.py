@@ -22,10 +22,12 @@ if __package__ in (None, ""):
     from web.auth import AuditLogger, AuthManager, LoginRateLimiter
     from web.inspector import Inspector, list_active_locks
     from web.runner import JobManager
+    from web import smb_client
 else:
     from .auth import AuditLogger, AuthManager, LoginRateLimiter
     from .inspector import Inspector, list_active_locks
     from .runner import JobManager
+    from . import smb_client
 
 COOKIE_NAME = "rk_session"
 MAX_JSON_BODY = 2 * 1024 * 1024  # 2MB
@@ -245,6 +247,14 @@ class RequestHandler(BaseHTTPRequestHandler):
         eff_user = str(raw_user or "").strip() or saved_user
         eff_pass = str(raw_pass or "") or saved_pass
         return eff_user, eff_pass
+
+    def _resolve_smb_auth(self, user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[str, str, str]:
+        """Resolve SMB server/user/password strictly for the currently authenticated user."""
+        saved_srv, saved_user, saved_pass = self.ctx.auth.get_smb_credentials(user["username"])
+        eff_srv = str(body.get("server") or "").strip().lstrip("\\/") or saved_srv
+        eff_user = str(body.get("smb_user") or "").strip() or saved_user
+        eff_pass = str(body.get("smb_password") or "") or saved_pass
+        return eff_srv, eff_user, eff_pass
 
     def _send_json(self, status: int, payload: Any, extra_headers: Optional[Dict[str, str]] = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -527,6 +537,17 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, self.ctx.inspector.browse_filesystem(req_path, mode=mode, show_hidden=show_hidden))
                 return
 
+            if path == "/api/smb/status":
+                prefs = user.get("preferences") or {}
+                self._send_json(200, {
+                    "smbclient_available": smb_client.smbclient_available(),
+                    "smb_server": prefs.get("smb_server", ""),
+                    "smb_user": prefs.get("smb_user", ""),
+                    "has_smb_password": bool(user.get("has_smb_password")),
+                    "smb_last_path": prefs.get("smb_last_path", ""),
+                })
+                return
+
             m = re.match(r"^/api/profiles/([^/]+)/detail$", path)
             if m:
                 pid = urllib.parse.unquote(m.group(1))
@@ -640,6 +661,172 @@ class RequestHandler(BaseHTTPRequestHandler):
             if path == "/api/configs/file":
                 key = qs.get("key", [""])[0]
                 self._send_json(200, self.ctx.inspector.read_config_file(key, user=user))
+                return
+
+            if path == "/api/smb/browse":
+                body = self._read_json()
+                eff_srv, eff_user, eff_pass = self._resolve_smb_auth(user, body)
+                unc_raw = str(body.get("unc_path") or "").strip()
+                if unc_raw:
+                    parsed_p = smb_client.parse_unc_path(unc_raw, default_server=eff_srv)
+                    srv = parsed_p["server"]
+                    share = parsed_p["share"]
+                    rel_parts = parsed_p["rel_parts"]
+                else:
+                    srv = eff_srv
+                    share = str(body.get("share") or "").strip()
+                    raw_rel = str(body.get("rel_path") or "").strip().replace("\\", "/")
+                    rel_parts = [smb_client._validate_segment(x) for x in raw_rel.split("/") if x]
+
+                if not srv:
+                    raise ValueError("请先填写公用服务器地址（例如 192.168.x.x）或粘贴完整 UNC 路径")
+                if not eff_user:
+                    raise ValueError("请先填写您的个人 SMB 用户名与密码")
+
+                if not share:
+                    shares = smb_client.list_shares(srv, eff_user, eff_pass)
+                    updated_user = None
+                    if body.get("save_credentials"):
+                        updated_user = self.ctx.auth.save_smb_state(
+                            user["username"],
+                            smb_server=srv,
+                            smb_user=eff_user,
+                            smb_password=body.get("smb_password") or None,
+                        )
+                    self._send_json(200, {
+                        "mode": "shares",
+                        "server": srv,
+                        "share": "",
+                        "rel_parts": [],
+                        "unc_path": smb_client.format_unc_path(srv),
+                        "exists": True,
+                        "shares": shares,
+                        "dirs": [],
+                        "files": [],
+                        "breadcrumbs": [{"label": f"\\\\{srv}", "unc": f"\\\\{srv}"}],
+                        "user": updated_user,
+                    })
+                    return
+
+                dinfo = smb_client.list_dir(srv, share, rel_parts, eff_user, eff_pass)
+                # If user pasted a non-existent leaf folder, show parent folder entries while keeping target_unc visible
+                browsed_parts = list(rel_parts)
+                leaf_not_found = False
+                if not dinfo.get("exists") and rel_parts:
+                    parent_info = smb_client.list_dir(srv, share, rel_parts[:-1], eff_user, eff_pass)
+                    if parent_info.get("exists"):
+                        leaf_not_found = True
+                        dinfo_view = parent_info
+                        browsed_parts = rel_parts[:-1]
+                    else:
+                        dinfo_view = dinfo
+                else:
+                    dinfo_view = dinfo
+
+                breadcrumbs = [
+                    {"label": f"\\\\{srv}", "unc": f"\\\\{srv}"},
+                    {"label": share, "unc": smb_client.format_unc_path(srv, share)},
+                ]
+                for i in range(len(browsed_parts)):
+                    breadcrumbs.append({
+                        "label": browsed_parts[i],
+                        "unc": smb_client.format_unc_path(srv, share, browsed_parts[: i + 1]),
+                    })
+
+                updated_user = None
+                if body.get("save_credentials"):
+                    updated_user = self.ctx.auth.save_smb_state(
+                        user["username"],
+                        smb_server=srv,
+                        smb_user=eff_user,
+                        smb_password=body.get("smb_password") or None,
+                    )
+
+                self._send_json(200, {
+                    "mode": "dir",
+                    "server": srv,
+                    "share": share,
+                    "rel_parts": browsed_parts,
+                    "unc_path": smb_client.format_unc_path(srv, share, browsed_parts),
+                    "requested_unc": smb_client.format_unc_path(srv, share, rel_parts),
+                    "exists": bool(dinfo.get("exists")),
+                    "leaf_not_found": leaf_not_found,
+                    "parent_unc": smb_client.format_unc_path(srv, share, browsed_parts[:-1]) if browsed_parts else smb_client.format_unc_path(srv),
+                    "dirs": dinfo_view.get("dirs", []),
+                    "files": dinfo_view.get("files", []),
+                    "free_bytes": dinfo_view.get("free_bytes", 0),
+                    "total_bytes": dinfo_view.get("total_bytes", 0),
+                    "breadcrumbs": breadcrumbs,
+                    "user": updated_user,
+                })
+                return
+
+            if path == "/api/smb/mkdir":
+                body = self._read_json()
+                eff_srv, eff_user, eff_pass = self._resolve_smb_auth(user, body)
+                parent_unc = str(body.get("parent_unc") or "").strip()
+                folder_name = smb_client._validate_segment(str(body.get("name") or "").strip())
+                parsed_p = smb_client.parse_unc_path(parent_unc, default_server=eff_srv)
+                if not parsed_p["server"] or not parsed_p["share"]:
+                    raise ValueError("请先进入具体的共享目录后再新建文件夹")
+                new_parts = parsed_p["rel_parts"] + [folder_name]
+                smb_client.mkdir_p(parsed_p["server"], parsed_p["share"], new_parts, eff_user, eff_pass)
+                new_unc = smb_client.format_unc_path(parsed_p["server"], parsed_p["share"], new_parts)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "smb.mkdir", {"unc": new_unc})
+                self._send_json(201, {"ok": True, "unc_path": new_unc, "name": folder_name})
+                return
+
+            if path == "/api/smb/suggest-names":
+                body = self._read_json()
+                eff_srv, eff_user, eff_pass = self._resolve_smb_auth(user, body)
+                target_unc = str(body.get("target_unc") or "").strip()
+                fallback_stem = str(body.get("fallback_stem") or "").strip()
+                res = smb_client.inspect_publish_target_and_references(
+                    target_unc,
+                    eff_user,
+                    eff_pass,
+                    default_server=eff_srv,
+                    fallback_stem=fallback_stem,
+                )
+                self._send_json(200, res)
+                return
+
+            if path == "/api/smb/publish":
+                body = self._read_json()
+                eff_srv, eff_user, eff_pass = self._resolve_smb_auth(user, body)
+                target_unc = str(body.get("target_unc") or "").strip()
+                parsed_p = smb_client.parse_unc_path(target_unc, default_server=eff_srv)
+                if not parsed_p["server"] or not parsed_p["share"]:
+                    raise ValueError("请填写有效的公用服务器发布目录（含服务器与共享名）")
+                # Remember last used path (and optionally save credentials) for this user only
+                self.ctx.auth.save_smb_state(
+                    user["username"],
+                    smb_server=parsed_p["server"] if body.get("save_credentials") else None,
+                    smb_user=eff_user if body.get("save_credentials") else None,
+                    smb_password=(body.get("smb_password") or None) if body.get("save_credentials") else None,
+                    smb_last_path=parsed_p["unc_path"],
+                )
+                job = self.ctx.jobs.start_smb_publish_job(
+                    params=body,
+                    user=user,
+                    smb_username=eff_user,
+                    smb_password=eff_pass,
+                    default_server=eff_srv,
+                )
+                self.ctx.audit.log(
+                    user["username"],
+                    user["role"],
+                    self._client_ip(),
+                    "smb.publish",
+                    {
+                        "job_id": job.id,
+                        "profile": str(body.get("profile") or ""),
+                        "release": str(body.get("release") or ""),
+                        "target_unc": parsed_p["unc_path"],
+                        "remote_image_name": str(body.get("remote_image_name") or ""),
+                    },
+                )
+                self._send_json(201, {"job": job.to_summary(), "user": self.ctx.auth.get_user(user["username"])})
                 return
 
             if path == "/api/users":
@@ -958,6 +1145,172 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "job": job.to_summary()})
                 return
 
+            if path == "/api/smb/browse":
+                body = self._read_json()
+                eff_srv, eff_user, eff_pass = self._resolve_smb_auth(user, body)
+                unc_raw = str(body.get("unc_path") or "").strip()
+                if unc_raw:
+                    parsed_p = smb_client.parse_unc_path(unc_raw, default_server=eff_srv)
+                    srv = parsed_p["server"]
+                    share = parsed_p["share"]
+                    rel_parts = parsed_p["rel_parts"]
+                else:
+                    srv = eff_srv
+                    share = str(body.get("share") or "").strip()
+                    raw_rel = str(body.get("rel_path") or "").strip().replace("\\", "/")
+                    rel_parts = [smb_client._validate_segment(x) for x in raw_rel.split("/") if x]
+
+                if not srv:
+                    raise ValueError("请先填写公用服务器地址（例如 192.168.x.x）或粘贴完整 UNC 路径")
+                if not eff_user:
+                    raise ValueError("请先填写您的个人 SMB 用户名与密码")
+
+                if not share:
+                    shares = smb_client.list_shares(srv, eff_user, eff_pass)
+                    updated_user = None
+                    if body.get("save_credentials"):
+                        updated_user = self.ctx.auth.save_smb_state(
+                            user["username"],
+                            smb_server=srv,
+                            smb_user=eff_user,
+                            smb_password=body.get("smb_password") or None,
+                        )
+                    self._send_json(200, {
+                        "mode": "shares",
+                        "server": srv,
+                        "share": "",
+                        "rel_parts": [],
+                        "unc_path": smb_client.format_unc_path(srv),
+                        "exists": True,
+                        "shares": shares,
+                        "dirs": [],
+                        "files": [],
+                        "breadcrumbs": [{"label": f"\\\\{srv}", "unc": f"\\\\{srv}"}],
+                        "user": updated_user,
+                    })
+                    return
+
+                dinfo = smb_client.list_dir(srv, share, rel_parts, eff_user, eff_pass)
+                # If user pasted a non-existent leaf folder, show parent folder entries while keeping target_unc visible
+                browsed_parts = list(rel_parts)
+                leaf_not_found = False
+                if not dinfo.get("exists") and rel_parts:
+                    parent_info = smb_client.list_dir(srv, share, rel_parts[:-1], eff_user, eff_pass)
+                    if parent_info.get("exists"):
+                        leaf_not_found = True
+                        dinfo_view = parent_info
+                        browsed_parts = rel_parts[:-1]
+                    else:
+                        dinfo_view = dinfo
+                else:
+                    dinfo_view = dinfo
+
+                breadcrumbs = [
+                    {"label": f"\\\\{srv}", "unc": f"\\\\{srv}"},
+                    {"label": share, "unc": smb_client.format_unc_path(srv, share)},
+                ]
+                for i in range(len(browsed_parts)):
+                    breadcrumbs.append({
+                        "label": browsed_parts[i],
+                        "unc": smb_client.format_unc_path(srv, share, browsed_parts[: i + 1]),
+                    })
+
+                updated_user = None
+                if body.get("save_credentials"):
+                    updated_user = self.ctx.auth.save_smb_state(
+                        user["username"],
+                        smb_server=srv,
+                        smb_user=eff_user,
+                        smb_password=body.get("smb_password") or None,
+                    )
+
+                self._send_json(200, {
+                    "mode": "dir",
+                    "server": srv,
+                    "share": share,
+                    "rel_parts": browsed_parts,
+                    "unc_path": smb_client.format_unc_path(srv, share, browsed_parts),
+                    "requested_unc": smb_client.format_unc_path(srv, share, rel_parts),
+                    "exists": bool(dinfo.get("exists")),
+                    "leaf_not_found": leaf_not_found,
+                    "parent_unc": smb_client.format_unc_path(srv, share, browsed_parts[:-1]) if browsed_parts else smb_client.format_unc_path(srv),
+                    "dirs": dinfo_view.get("dirs", []),
+                    "files": dinfo_view.get("files", []),
+                    "free_bytes": dinfo_view.get("free_bytes", 0),
+                    "total_bytes": dinfo_view.get("total_bytes", 0),
+                    "breadcrumbs": breadcrumbs,
+                    "user": updated_user,
+                })
+                return
+
+            if path == "/api/smb/mkdir":
+                body = self._read_json()
+                eff_srv, eff_user, eff_pass = self._resolve_smb_auth(user, body)
+                parent_unc = str(body.get("parent_unc") or "").strip()
+                folder_name = smb_client._validate_segment(str(body.get("name") or "").strip())
+                parsed_p = smb_client.parse_unc_path(parent_unc, default_server=eff_srv)
+                if not parsed_p["server"] or not parsed_p["share"]:
+                    raise ValueError("请先进入具体的共享目录后再新建文件夹")
+                new_parts = parsed_p["rel_parts"] + [folder_name]
+                smb_client.mkdir_p(parsed_p["server"], parsed_p["share"], new_parts, eff_user, eff_pass)
+                new_unc = smb_client.format_unc_path(parsed_p["server"], parsed_p["share"], new_parts)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "smb.mkdir", {"unc": new_unc})
+                self._send_json(201, {"ok": True, "unc_path": new_unc, "name": folder_name})
+                return
+
+            if path == "/api/smb/suggest-names":
+                body = self._read_json()
+                eff_srv, eff_user, eff_pass = self._resolve_smb_auth(user, body)
+                target_unc = str(body.get("target_unc") or "").strip()
+                fallback_stem = str(body.get("fallback_stem") or "").strip()
+                res = smb_client.inspect_publish_target_and_references(
+                    target_unc,
+                    eff_user,
+                    eff_pass,
+                    default_server=eff_srv,
+                    fallback_stem=fallback_stem,
+                )
+                self._send_json(200, res)
+                return
+
+            if path == "/api/smb/publish":
+                body = self._read_json()
+                eff_srv, eff_user, eff_pass = self._resolve_smb_auth(user, body)
+                target_unc = str(body.get("target_unc") or "").strip()
+                parsed_p = smb_client.parse_unc_path(target_unc, default_server=eff_srv)
+                if not parsed_p["server"] or not parsed_p["share"]:
+                    raise ValueError("请填写有效的公用服务器发布目录（含服务器与共享名）")
+                # Remember last used path (and optionally save credentials) for this user only
+                self.ctx.auth.save_smb_state(
+                    user["username"],
+                    smb_server=parsed_p["server"] if body.get("save_credentials") else None,
+                    smb_user=eff_user if body.get("save_credentials") else None,
+                    smb_password=(body.get("smb_password") or None) if body.get("save_credentials") else None,
+                    smb_last_path=parsed_p["unc_path"],
+                )
+                job = self.ctx.jobs.start_smb_publish_job(
+                    params=body,
+                    user=user,
+                    smb_username=eff_user,
+                    smb_password=eff_pass,
+                    default_server=eff_srv,
+                )
+                self.ctx.audit.log(
+                    user["username"],
+                    user["role"],
+                    self._client_ip(),
+                    "smb.publish",
+                    {
+                        "job_id": job.id,
+                        "profile": str(body.get("profile") or ""),
+                        "release": str(body.get("release") or ""),
+                        "target_unc": parsed_p["unc_path"],
+                        "remote_image_name": str(body.get("remote_image_name") or ""),
+                    },
+                )
+                self._send_json(201, {"job": job.to_summary(), "user": self.ctx.auth.get_user(user["username"])})
+                return
+
             if path == "/api/users":
                 if user.get("role") != "admin":
                     self._send_json(403, {"error": "需要管理员权限"})
@@ -1009,8 +1362,19 @@ class RequestHandler(BaseHTTPRequestHandler):
                     preferences=body.get("preferences"),
                     git_http_password=body.get("git_http_password") if body.get("git_http_password") else None,
                     clear_git_http_password=bool(body.get("clear_git_http_password", False)),
+                    smb_password=body.get("smb_password") if body.get("smb_password") else None,
+                    clear_smb_password=bool(body.get("clear_smb_password", False)),
                 )
-                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "auth.preferences", {"updated_git_cred": bool(body.get("git_http_password") or body.get("clear_git_http_password"))})
+                self.ctx.audit.log(
+                    user["username"],
+                    user["role"],
+                    self._client_ip(),
+                    "auth.preferences",
+                    {
+                        "updated_git_cred": bool(body.get("git_http_password") or body.get("clear_git_http_password")),
+                        "updated_smb_cred": bool(body.get("smb_password") or body.get("clear_smb_password")),
+                    },
+                )
                 self._send_json(200, {"ok": True, "user": updated})
                 return
 

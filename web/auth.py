@@ -21,6 +21,9 @@ DEFAULT_PREFERENCES: Dict[str, Any] = {
     "default_board": "",
     "default_profile": "",
     "git_push_user": "",
+    "smb_server": "",
+    "smb_user": "",
+    "smb_last_path": "",
     "build_uboot": True,
     "build_kernel": True,
     "sync_ko": True,
@@ -41,7 +44,7 @@ def normalize_preferences(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     out = dict(DEFAULT_PREFERENCES)
     if not isinstance(raw, dict):
         return out
-    for k in ("default_board", "default_profile", "git_push_user"):
+    for k in ("default_board", "default_profile", "git_push_user", "smb_server", "smb_user", "smb_last_path"):
         if k in raw and raw[k] is not None:
             out[k] = str(raw[k]).strip()
     for k in (
@@ -157,6 +160,7 @@ def sanitize_user_public(rec: Dict[str, Any]) -> Dict[str, Any]:
         "git_name": rec.get("git_name", ""),
         "git_email": rec.get("git_email", ""),
         "has_git_http_password": bool(rec.get("git_http_password_enc")),
+        "has_smb_password": bool(rec.get("smb_password_enc")),
         "must_change_password": bool(rec.get("must_change_password", False)),
         "preferences": normalize_preferences(rec.get("preferences")),
         "created_at": rec.get("created_at", ""),
@@ -272,6 +276,51 @@ class AuthManager:
             enc = str(rec.get("git_http_password_enc") or "")
             git_pass = decrypt_local_secret(self._cred_key, enc) if enc else ""
             return git_user, git_pass
+
+    def get_smb_credentials(self, username: str) -> Tuple[str, str, str]:
+        """Backend-only lookup for strictly per-user SMB share credentials."""
+        with self._lock:
+            rec = self._users.get((username or "").strip())
+            if not rec:
+                return "", "", ""
+            prefs = normalize_preferences(rec.get("preferences"))
+            srv = str(prefs.get("smb_server") or "").strip()
+            smb_user = str(prefs.get("smb_user") or "").strip()
+            enc = str(rec.get("smb_password_enc") or "")
+            smb_pass = decrypt_local_secret(self._cred_key, enc) if enc else ""
+            return srv, smb_user, smb_pass
+
+    def save_smb_state(
+        self,
+        username: str,
+        smb_server: Optional[str] = None,
+        smb_user: Optional[str] = None,
+        smb_password: Optional[str] = None,
+        clear_smb_password: bool = False,
+        smb_last_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Persist strictly per-user SMB credentials and/or last target path."""
+        with self._lock:
+            rec = self._users.get((username or "").strip())
+            if not rec:
+                raise KeyError("用户不存在")
+            rec = dict(rec)
+            prefs = dict(normalize_preferences(rec.get("preferences")))
+            if smb_server is not None:
+                prefs["smb_server"] = str(smb_server).strip().lstrip("\\/")
+            if smb_user is not None:
+                prefs["smb_user"] = str(smb_user).strip()
+            if smb_last_path is not None:
+                prefs["smb_last_path"] = str(smb_last_path).strip()
+            rec["preferences"] = normalize_preferences(prefs)
+            if clear_smb_password:
+                rec.pop("smb_password_enc", None)
+            elif smb_password:
+                rec["smb_password_enc"] = encrypt_local_secret(self._cred_key, str(smb_password))
+            rec["updated_at"] = now_iso()
+            self._users[rec["username"]] = rec
+            self._save_locked()
+            return sanitize_user_public(rec)
 
     def _load_sessions(self) -> None:
         if not self.sessions_file or not self.sessions_file.is_file():
@@ -440,6 +489,8 @@ class AuthManager:
         preferences: Optional[Dict[str, Any]] = None,
         git_http_password: Optional[str] = None,
         clear_git_http_password: bool = False,
+        smb_password: Optional[str] = None,
+        clear_smb_password: bool = False,
     ) -> Dict[str, Any]:
         with self._lock:
             rec = self._users.get(username)
@@ -465,6 +516,10 @@ class AuthManager:
                 rec.pop("git_http_password_enc", None)
             elif git_http_password:
                 rec["git_http_password_enc"] = encrypt_local_secret(self._cred_key, str(git_http_password))
+            if clear_smb_password:
+                rec.pop("smb_password_enc", None)
+            elif smb_password:
+                rec["smb_password_enc"] = encrypt_local_secret(self._cred_key, str(smb_password))
             rec["updated_at"] = now_iso()
             self._users[username] = rec
             self._save_locked()

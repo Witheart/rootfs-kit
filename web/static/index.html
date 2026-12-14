@@ -1457,6 +1457,35 @@
           </div>
         </div>
         <div class="subcard">
+          <div class="subcard-title">
+            <span>公用服务器 (SMB) 个人凭据</span>
+            <span id="pf-smb-pass-badge" class="badge badge-neutral">未保存密码</span>
+          </div>
+          <div class="small muted mt-4">严格绑定当前登录账号，绝不与其他成员共享；用于「发布归档 → 发布到公用服务器」时浏览目录与上传镜像。</div>
+          <div class="grid-2 mt-8">
+            <label class="field">
+              <span>公用服务器地址 (IP / 主机名)</span>
+              <input type="text" id="pf-smb-server" autocomplete="off" placeholder="例如 192.168.x.x" />
+            </label>
+            <label class="field">
+              <span>个人 SMB 用户名</span>
+              <input type="text" id="pf-smb-user" autocomplete="off" placeholder="您的个人共享账号" />
+            </label>
+          </div>
+          <div class="grid-2 mt-8">
+            <label class="field">
+              <span>个人 SMB 密码（留空保持不变）</span>
+              <input type="password" id="pf-smb-pass" autocomplete="new-password" placeholder="输入新密码以保存或更新" />
+            </label>
+            <div class="field" style="justify-content:flex-end">
+              <label class="inline-check hidden" id="pf-clear-smb-pass-wrap">
+                <input type="checkbox" id="pf-clear-smb-pass" />
+                <span class="small">清除已保存的 SMB 密码</span>
+              </label>
+            </div>
+          </div>
+        </div>
+        <div class="subcard">
           <div class="subcard-title"><span>默认构建勾选项</span></div>
           <div class="check-grid mt-8">
             <label class="inline-check"><input type="checkbox" id="pf-build-uboot" /><span>重编 U-Boot</span></label>
@@ -1573,6 +1602,180 @@
       </div>
       <div class="modal-body">
         <pre id="tp-content" class="terminal" style="min-height:200px;max-height:62vh"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- 发布归档到公用服务器 (SMB) 4 步向导模态框 -->
+  <div id="smb-publish-modal" class="modal-overlay hidden">
+    <div class="modal-card" style="max-width:860px">
+      <div class="modal-header">
+        <div>
+          <span class="badge badge-info">公用服务器发布 (SMB)</span>
+          <h3 id="sp-modal-title" class="mt-4">发布归档到公用服务器</h3>
+          <div id="sp-modal-sub" class="small muted mono mt-4"></div>
+        </div>
+        <button type="button" id="sp-close" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+
+      <div class="sp-stepper" id="sp-stepper">
+        <button type="button" class="sp-step-btn active" data-step="1"><span class="sp-step-num">1</span><span>选择归档地址</span></button>
+        <button type="button" class="sp-step-btn" data-step="2"><span class="sp-step-num">2</span><span>修改发布名称</span></button>
+        <button type="button" class="sp-step-btn" data-step="3"><span class="sp-step-num">3</span><span>修改发布日志</span></button>
+        <button type="button" class="sp-step-btn" data-step="4"><span class="sp-step-num">4</span><span>确认并发布</span></button>
+      </div>
+
+      <div class="modal-body form-stack">
+        <div id="sp-error" class="alert alert-danger hidden"></div>
+
+        <!-- Step 1: 选择归档地址 -->
+        <div class="sp-pane active form-stack" data-step="1">
+          <div class="subcard">
+            <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <div class="small">
+                <strong>个人 SMB 账号：</strong>
+                <span id="sp-cred-summary" class="mono muted">未配置</span>
+                <span id="sp-cred-badge" class="badge badge-neutral" style="margin-left:6px">未保存密码</span>
+              </div>
+              <button type="button" id="sp-toggle-cred-btn" class="btn btn-ghost btn-xs">配置 / 切换账号</button>
+            </div>
+            <div id="sp-cred-editor" class="hidden mt-8 form-stack">
+              <div class="small muted">每个账号独立加密保存自己的公用服务器密码，绝不给他人共用。</div>
+              <div class="grid-3">
+                <label class="field">
+                  <span>服务器 IP / 主机名</span>
+                  <input type="text" id="sp-cred-server" autocomplete="off" placeholder="例如 192.168.x.x" />
+                </label>
+                <label class="field">
+                  <span>个人 SMB 用户名</span>
+                  <input type="text" id="sp-cred-user" autocomplete="off" placeholder="您的个人账号" />
+                </label>
+                <label class="field">
+                  <span>个人 SMB 密码</span>
+                  <input type="password" id="sp-cred-pass" autocomplete="off" placeholder="留空使用已保存密码" />
+                </label>
+              </div>
+              <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+                <label class="inline-check small">
+                  <input type="checkbox" id="sp-cred-save" checked />
+                  <span>加密保存到我的个人账户（下次免填）</span>
+                </label>
+                <button type="button" id="sp-cred-connect-btn" class="btn btn-primary btn-xs">连接并浏览</button>
+              </div>
+            </div>
+          </div>
+
+          <label class="field">
+            <span>目标发布目录（支持直接粘贴 Windows UNC 路径，或下方 GUI 浏览 / 新建）</span>
+            <div class="path-input-group">
+              <input type="text" id="sp-unc-input" class="mono" placeholder="例如 \\192.168.x.x\共享名\目录\261214_版本目录" />
+              <button type="button" id="sp-unc-go" class="btn btn-secondary btn-sm">定位浏览</button>
+            </div>
+          </label>
+
+          <div id="sp-path-status" class="small muted"></div>
+
+          <div class="sp-browser">
+            <div class="sp-browser-bar">
+              <div class="inline-action" style="gap:6px;flex-wrap:wrap;min-width:0;flex:1">
+                <button type="button" id="sp-up-btn" class="btn btn-secondary btn-xs">↑ 上级</button>
+                <div id="sp-breadcrumbs" class="sp-breadcrumbs"></div>
+              </div>
+              <div class="inline-action" style="gap:6px;flex-shrink:0">
+                <input type="text" id="sp-dir-filter" placeholder="过滤目录..." style="width:140px;padding:4px 8px;font-size:12px" />
+                <button type="button" id="sp-mkdir-btn" class="btn btn-primary btn-xs">+ 新建文件夹</button>
+              </div>
+            </div>
+            <div id="sp-dir-list" class="sp-dir-list">
+              <div class="muted small" style="padding:14px">请点击「定位浏览」或「连接并浏览」加载公用服务器目录。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2: 修改发布名称 -->
+        <div class="sp-pane form-stack" data-step="2">
+          <div class="subcard">
+            <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+              <div>
+                <strong>上一级目录历史镜像命名参考</strong>
+                <div id="sp-ref-parent" class="small mono muted mt-4"></div>
+              </div>
+              <button type="button" id="sp-rescan-refs-btn" class="btn btn-secondary btn-xs">重新扫描参考</button>
+            </div>
+            <div id="sp-ref-list" class="sp-ref-list mt-8"></div>
+          </div>
+
+          <div class="grid-2">
+            <label class="field">
+              <span>选择本地归档源文件</span>
+              <select id="sp-source-file"></select>
+            </label>
+            <label class="field">
+              <span>发布到公用服务器后的镜像文件名 *</span>
+              <input type="text" id="sp-remote-name" class="mono" placeholder="例如 QY-3588-ubuntubase-Gnome-261214.img" />
+            </label>
+          </div>
+
+          <div id="sp-extra-files-wrap" class="subcard hidden">
+            <div class="small"><strong>可选附加文件（默认仅发布主镜像与更新日志）</strong></div>
+            <div id="sp-extra-files" class="inline-action mt-8" style="flex-wrap:wrap;gap:14px"></div>
+          </div>
+
+          <div id="sp-conflict-warn" class="alert alert-warn hidden">
+            <div id="sp-conflict-text"></div>
+            <label class="inline-check mt-8">
+              <input type="checkbox" id="sp-overwrite" />
+              <span>确认覆盖目标目录中的同名文件</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Step 3: 修改发布日志 -->
+        <div class="sp-pane form-stack" data-step="3">
+          <div class="inline-action" style="justify-content:space-between;flex-wrap:wrap;gap:8px">
+            <label class="inline-check">
+              <input type="checkbox" id="sp-include-changelog" checked />
+              <span><strong>同时生成并上传发布日志文件</strong></span>
+            </label>
+            <div class="inline-action" style="gap:6px">
+              <span class="small muted">日志文件名:</span>
+              <input type="text" id="sp-changelog-name" class="mono" value="更新日志.txt" style="width:170px;padding:4px 8px;font-size:12px" />
+            </div>
+          </div>
+
+          <div id="sp-changelog-fields" class="form-stack">
+            <div class="grid-2">
+              <label class="field">
+                <span>Kernel 侧修改（可选，留空则不写此节）</span>
+                <div id="sp-kernel-ref" class="small mono muted"></div>
+                <textarea id="sp-kernel-notes" rows="6" placeholder="默认留空；若本次包含内核修改，可在此逐条补充（如：- 修复 DP 1920x1080 黑屏问题）"></textarea>
+              </label>
+              <label class="field">
+                <span>Rootfs 侧修改（默认预填归档 commit 说明）</span>
+                <div id="sp-rootfs-ref" class="small mono muted"></div>
+                <textarea id="sp-rootfs-notes" rows="6" placeholder="填写根文件系统侧的修改说明..."></textarea>
+              </label>
+            </div>
+            <div class="subcard">
+              <div class="small muted"><strong>最终上传的 <span id="sp-preview-fname" class="mono">更新日志.txt</span> 实时预览（UTF-8 / Windows 换行）：</strong></div>
+              <pre id="sp-changelog-preview" class="terminal terminal-compact mt-8" style="min-height:80px;max-height:170px"></pre>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 4: 确认并发布 -->
+        <div class="sp-pane form-stack" data-step="4">
+          <div id="sp-review-box" class="form-stack"></div>
+        </div>
+      </div>
+
+      <div class="sp-footer">
+        <div id="sp-footer-hint" class="small muted mono"></div>
+        <div class="inline-action" style="gap:8px">
+          <button type="button" id="sp-prev-btn" class="btn btn-secondary">← 上一步</button>
+          <button type="button" id="sp-next-btn" class="btn btn-primary">下一步 →</button>
+          <button type="button" id="sp-submit-btn" class="btn btn-primary hidden">确认发布到公用服务器</button>
+        </div>
       </div>
     </div>
   </div>
