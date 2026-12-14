@@ -130,6 +130,7 @@ keys = [
     "SDK_ROOTFS_OUT", "SDK_KERNEL_GIT_DIR", "SDK_UPDATE_IMG_PATH",
     "SDK_EXPECTED_KERNEL_BRANCH", "ROOTFS_EXPECTED_BRANCH",
     "SDK_PRE_BUILD_CMD", "SDK_BUILD_UBOOT_CMD", "SDK_BUILD_KERNEL_CMD",
+    "SDK_BUILD_KERNEL_MULTIDTB_CMD",
     "SDK_BUILD_FIRMWARE_CMD", "SDK_BUILD_UPDATEIMG_CMD", "SDK_POST_UPDATEIMG_CMD",
     "WORK_BASE", "RELEASE_OUT_DIR",
     "ARCHIVE_UPDATE_IMG", "ARCHIVE_ROOTFS_IMG",
@@ -150,7 +151,7 @@ PROFILE_VISIBILITY="public" PROFILE_OWNER="" PROFILE_ARCHIVE_KEY=""
 SDK_DIR="" SDK_USER="" ROOTFS_REPO=""
 SDK_ROOTFS_OUT="" SDK_KERNEL_GIT_DIR="" SDK_UPDATE_IMG_PATH=""
 SDK_EXPECTED_KERNEL_BRANCH="" ROOTFS_EXPECTED_BRANCH=""
-SDK_PRE_BUILD_CMD="" SDK_BUILD_UBOOT_CMD="" SDK_BUILD_KERNEL_CMD=""
+SDK_PRE_BUILD_CMD="" SDK_BUILD_UBOOT_CMD="" SDK_BUILD_KERNEL_CMD="" SDK_BUILD_KERNEL_MULTIDTB_CMD="./build.sh kernel_multidtb"
 SDK_BUILD_FIRMWARE_CMD="" SDK_BUILD_UPDATEIMG_CMD="" SDK_POST_UPDATEIMG_CMD=""
 WORK_BASE="/tmp/rootfs_kit_work" RELEASE_OUT_DIR=""
 ARCHIVE_UPDATE_IMG="1" ARCHIVE_ROOTFS_IMG="0"
@@ -182,6 +183,7 @@ export RK_P_ROOTFS_EXPECTED_BRANCH="${ROOTFS_EXPECTED_BRANCH:-}"
 export RK_P_SDK_PRE_BUILD_CMD="${SDK_PRE_BUILD_CMD:-}"
 export RK_P_SDK_BUILD_UBOOT_CMD="${SDK_BUILD_UBOOT_CMD:-}"
 export RK_P_SDK_BUILD_KERNEL_CMD="${SDK_BUILD_KERNEL_CMD:-}"
+export RK_P_SDK_BUILD_KERNEL_MULTIDTB_CMD="${SDK_BUILD_KERNEL_MULTIDTB_CMD:-./build.sh kernel_multidtb}"
 export RK_P_SDK_BUILD_FIRMWARE_CMD="${SDK_BUILD_FIRMWARE_CMD:-}"
 export RK_P_SDK_BUILD_UPDATEIMG_CMD="${SDK_BUILD_UPDATEIMG_CMD:-}"
 export RK_P_SDK_POST_UPDATEIMG_CMD="${SDK_POST_UPDATEIMG_CMD:-}"
@@ -856,6 +858,7 @@ class Inspector:
         cmd_pre = _s("cmd_pre_build", "SDK_PRE_BUILD_CMD", "") if is_admin else str(ex.get("SDK_PRE_BUILD_CMD", "") or "").strip()
         cmd_uboot = _check_safe_build_cmd(_s("cmd_uboot", "SDK_BUILD_UBOOT_CMD", "./build.sh uboot"), "SDK_BUILD_UBOOT_CMD")
         cmd_kernel = _check_safe_build_cmd(_s("cmd_kernel", "SDK_BUILD_KERNEL_CMD", "./build.sh kernel"), "SDK_BUILD_KERNEL_CMD")
+        cmd_kernel_multidtb = _check_safe_build_cmd(_s("cmd_kernel_multidtb", "SDK_BUILD_KERNEL_MULTIDTB_CMD", "./build.sh kernel_multidtb"), "SDK_BUILD_KERNEL_MULTIDTB_CMD")
         cmd_firmware = _check_safe_build_cmd(_s("cmd_firmware", "SDK_BUILD_FIRMWARE_CMD", "./build.sh firmware"), "SDK_BUILD_FIRMWARE_CMD")
         cmd_updateimg = _check_safe_build_cmd(_s("cmd_updateimg", "SDK_BUILD_UPDATEIMG_CMD", "./build.sh updateimg"), "SDK_BUILD_UPDATEIMG_CMD")
         cmd_post = _s("cmd_post_updateimg", "SDK_POST_UPDATEIMG_CMD", "") if is_admin else str(ex.get("SDK_POST_UPDATEIMG_CMD", "") or "").strip()
@@ -925,6 +928,7 @@ class Inspector:
             f"SDK_PRE_BUILD_CMD={_q(cmd_pre)}\n"
             f"SDK_BUILD_UBOOT_CMD={_q(cmd_uboot)}\n"
             f"SDK_BUILD_KERNEL_CMD={_q(cmd_kernel)}\n"
+            f"SDK_BUILD_KERNEL_MULTIDTB_CMD={_q(cmd_kernel_multidtb)}\n"
             f"SDK_BUILD_FIRMWARE_CMD={_q(cmd_firmware)}\n"
             f"SDK_BUILD_UPDATEIMG_CMD={_q(cmd_updateimg)}\n"
             f"SDK_POST_UPDATEIMG_CMD={_q(cmd_post)}\n\n"
@@ -1176,6 +1180,49 @@ class Inspector:
             except Exception:
                 pass
 
+    def detect_kernel_multidtb_info(self, prof: Dict[str, Any]) -> Dict[str, Any]:
+        """Detect whether the current SDK branch supports ./build.sh kernel_multidtb (HWDTB)."""
+        sdk_dir = str(prof.get("SDK_DIR") or "").strip()
+        cmd = str(prof.get("SDK_BUILD_KERNEL_MULTIDTB_CMD") or "./build.sh kernel_multidtb").strip()
+        if not sdk_dir or not os.path.isdir(sdk_dir):
+            return {"sdk_present": False, "supported": False, "board_multidtb": "", "cmd": cmd, "reason": "无 SDK 目录"}
+
+        sdk_p = Path(sdk_dir)
+        supported = False
+        for cand in (sdk_p / "build.sh", sdk_p / "device" / "rockchip" / "common" / "build.sh"):
+            try:
+                if cand.is_file():
+                    txt = cand.read_text(encoding="utf-8", errors="replace")
+                    if re.search(r"\bkernel_multidtb\s*\)", txt):
+                        supported = True
+                        break
+            except Exception:
+                continue
+
+        board_multidtb = ""
+        bc = sdk_p / "device" / "rockchip" / ".BoardConfig.mk"
+        try:
+            if bc.is_file():
+                btxt = bc.read_text(encoding="utf-8", errors="replace")
+                m = re.search(r"^\s*(?:export\s+)?RK_KERNEL_MULTIDTB\s*=\s*([^\s#]+)", btxt, re.M)
+                if m:
+                    board_multidtb = m.group(1).strip().strip('"').strip("'")
+        except Exception:
+            pass
+
+        if supported:
+            reason = f"当前 SDK 支持 {cmd}" + (f" (BoardConfig: {board_multidtb})" if board_multidtb else "")
+        else:
+            reason = "当前 SDK/分支的 build.sh 未检测到 kernel_multidtb 目标"
+
+        return {
+            "sdk_present": True,
+            "supported": supported,
+            "board_multidtb": board_multidtb,
+            "cmd": cmd,
+            "reason": reason,
+        }
+
     def get_profile_detail(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         prof = self.get_profile(profile_id, user=user)
         sdk_user = prof["SDK_USER"]
@@ -1185,6 +1232,7 @@ class Inspector:
         ko_preview = self.preview_ko_rules(profile_id, user=user)
         ko_detected = self.detect_active_wifi_ko(prof, base_info=base_info)
         firmware_info = self.detect_firmware_logo_info(prof)
+        kernel_multidtb_info = self.detect_kernel_multidtb_info(prof)
         sdk_lock = probe_resource_lock("sdk", prof.get("SDK_DIR", ""))
         repo_lock = probe_resource_lock("repo", prof.get("ROOTFS_REPO", ""))
         viewer = user.get("username") if user else None
@@ -1197,6 +1245,7 @@ class Inspector:
             "ko_preview": ko_preview,
             "ko_detected": ko_detected,
             "firmware_info": firmware_info,
+            "kernel_multidtb_info": kernel_multidtb_info,
             "repo_references": repo_refs,
             "locks": {
                 "sdk": sdk_lock,

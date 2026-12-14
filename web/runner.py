@@ -30,7 +30,8 @@ STAGE_LABELS = {
     "backup_existing": "备份旧镜像",
     "sdk_pre_build": "SDK 预置钩子",
     "build_uboot": "编译 U-Boot",
-    "build_kernel": "编译 Kernel",
+    "build_kernel": "编译 Kernel (单设备树)",
+    "build_kernel_multidtb": "编译 Kernel (多设备树)",
     "rsync_board": "直拉板端根文件系统",
     "import_img": "导入本地镜像",
     "apply_git": "Git 分支还原根文件系统",
@@ -566,6 +567,9 @@ class JobManager:
 
         build_uboot = bool(params.get("build_uboot", False))
         build_kernel = bool(params.get("build_kernel", False))
+        build_kernel_multidtb = bool(params.get("build_kernel_multidtb", False))
+        if build_kernel and build_kernel_multidtb:
+            raise ValueError("重编 Kernel (单设备树) 与重编 Kernel (多设备树) 互斥，请仅勾选其一")
         sync_ko = bool(params.get("sync_ko", False))
         force_no_ko = bool(params.get("force_no_ko", False))
         skip_firmware = bool(params.get("skip_firmware", False))
@@ -683,6 +687,8 @@ class JobManager:
                 _add("--build-uboot")
             if build_kernel:
                 _add("--build-kernel")
+            elif build_kernel_multidtb:
+                _add("--build-kernel-multidtb")
             if sync_ko:
                 _add("--sync-ko")
             if skip_firmware:

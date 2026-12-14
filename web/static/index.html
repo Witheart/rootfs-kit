@@ -424,8 +424,18 @@
                         <label class="check-item">
                           <input type="checkbox" id="wiz-build-kernel" checked />
                           <div>
-                            <strong>重编 Kernel</strong>
-                            <span>编译内核与驱动模块</span>
+                            <strong>重编 Kernel（单设备树）</strong>
+                            <span>执行 <code>./build.sh kernel</code>（默认，与多设备树互斥）</span>
+                          </div>
+                        </label>
+                        <label class="check-item" id="wiz-build-kmdtb-label">
+                          <input type="checkbox" id="wiz-build-kernel-multidtb" />
+                          <div>
+                            <div class="inline-action" style="gap:6px;flex-wrap:wrap">
+                              <strong>重编 Kernel（多设备树）</strong>
+                              <span id="wiz-kmdtb-badge" class="badge badge-neutral hidden"></span>
+                            </div>
+                            <span id="wiz-kmdtb-desc">执行 <code>./build.sh kernel_multidtb</code>（HWDTB，与单设备树互斥）</span>
                           </div>
                         </label>
                         <label class="check-item">
@@ -1347,7 +1357,8 @@
           <div class="advanced-body form-stack">
             <div class="grid-2">
               <label class="field"><span>U-Boot 命令</span><input type="text" id="np-cmd-uboot" value="./build.sh uboot" /></label>
-              <label class="field"><span>Kernel 命令</span><input type="text" id="np-cmd-kernel" value="./build.sh kernel" /></label>
+              <label class="field"><span>Kernel 单设备树命令</span><input type="text" id="np-cmd-kernel" value="./build.sh kernel" /></label>
+              <label class="field"><span>Kernel 多设备树命令</span><input type="text" id="np-cmd-kernel-multidtb" value="./build.sh kernel_multidtb" /></label>
               <label class="field"><span>firmware 命令</span><input type="text" id="np-cmd-firmware" value="./build.sh firmware" /></label>
               <label class="field"><span>updateimg 命令</span><input type="text" id="np-cmd-updateimg" value="./build.sh updateimg" /></label>
               <label class="field"><span>预置命令 (SDK_PRE_BUILD_CMD，可选)</span><input type="text" id="np-cmd-pre" placeholder="例如切换 BoardConfig" /></label>

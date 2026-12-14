@@ -584,7 +584,10 @@
     if (prefs.default_board) prefillBoardHostValue(prefs.default_board);
     if (prefs.git_push_user) $('wiz-git-push-user').value = prefs.git_push_user;
     if (typeof prefs.build_uboot === 'boolean') $('wiz-build-uboot').checked = prefs.build_uboot;
-    if (typeof prefs.build_kernel === 'boolean') $('wiz-build-kernel').checked = prefs.build_kernel;
+    if (typeof prefs.build_kernel === 'boolean') {
+      $('wiz-build-kernel').checked = prefs.build_kernel;
+      $('wiz-build-kernel-multidtb').checked = false;
+    }
     if (typeof prefs.sync_ko === 'boolean') $('wiz-sync-ko').checked = prefs.sync_ko;
     if (typeof prefs.build_firmware === 'boolean') $('wiz-build-firmware').checked = prefs.build_firmware;
     if (typeof prefs.build_updateimg === 'boolean') $('wiz-build-updateimg').checked = prefs.build_updateimg;
@@ -748,6 +751,7 @@
     $('np-visibility').value = 'public';
     $('np-cmd-uboot').value = './build.sh uboot';
     $('np-cmd-kernel').value = './build.sh kernel';
+    $('np-cmd-kernel-multidtb').value = './build.sh kernel_multidtb';
     $('np-cmd-firmware').value = './build.sh firmware';
     $('np-cmd-updateimg').value = './build.sh updateimg';
     $('np-work-base').value = '/tmp/rootfs_kit_work';
@@ -800,6 +804,7 @@
 
       $('np-cmd-uboot').value = p.SDK_BUILD_UBOOT_CMD || '';
       $('np-cmd-kernel').value = p.SDK_BUILD_KERNEL_CMD || '';
+      $('np-cmd-kernel-multidtb').value = p.SDK_BUILD_KERNEL_MULTIDTB_CMD || './build.sh kernel_multidtb';
       $('np-cmd-firmware').value = p.SDK_BUILD_FIRMWARE_CMD || '';
       $('np-cmd-updateimg').value = p.SDK_BUILD_UPDATEIMG_CMD || '';
       $('np-cmd-pre').value = p.SDK_PRE_BUILD_CMD || '';
@@ -926,6 +931,7 @@
       cmd_pre_build: $('np-cmd-pre').value.trim(),
       cmd_uboot: $('np-cmd-uboot').value.trim(),
       cmd_kernel: $('np-cmd-kernel').value.trim(),
+      cmd_kernel_multidtb: $('np-cmd-kernel-multidtb').value.trim(),
       cmd_firmware: $('np-cmd-firmware').value.trim(),
       cmd_updateimg: $('np-cmd-updateimg').value.trim(),
       cmd_post_updateimg: $('np-cmd-post').value.trim(),
@@ -1225,7 +1231,8 @@
     // Build options tags
     const buildFlags = [
       $('wiz-build-uboot').checked ? 'U-Boot' : null,
-      $('wiz-build-kernel').checked ? 'Kernel' : null,
+      $('wiz-build-kernel').checked ? 'Kernel (单设备树)' : null,
+      $('wiz-build-kernel-multidtb').checked ? 'Kernel (多设备树 HWDTB)' : null,
       $('wiz-sync-ko').checked ? '同步 .ko' : null,
       $('wiz-build-firmware').checked ? `firmware${fw.has_logo_partition ? ' (含 logo)' : ''}` : null,
       $('wiz-build-updateimg').checked ? 'update.img' : null,
@@ -1640,6 +1647,34 @@
         <span>执行用户: <code>${escHtml(p.SDK_USER)}</code></span>
         ${logoStrip}
       `;
+
+      // Detect SDK kernel_multidtb support and enforce mutual exclusion with single-DTB kernel
+      const kmd = detail.kernel_multidtb_info || null;
+      const kmdChk = $('wiz-build-kernel-multidtb');
+      const kmdBadge = $('wiz-kmdtb-badge');
+      const kmdDesc = $('wiz-kmdtb-desc');
+      const kmdLbl = $('wiz-build-kmdtb-label');
+      if (kmd && kmd.sdk_present && kmd.supported) {
+        kmdChk.disabled = false;
+        kmdLbl.style.opacity = '';
+        kmdBadge.textContent = kmd.board_multidtb ? `支持 · ${kmd.board_multidtb}` : '支持 HWDTB';
+        kmdBadge.className = 'badge badge-info';
+        kmdDesc.innerHTML = `执行 <code>${escHtml(kmd.cmd || './build.sh kernel_multidtb')}</code>（与单设备树互斥）`;
+      } else {
+        const wasMulti = kmdChk.checked;
+        kmdChk.checked = false;
+        kmdChk.disabled = true;
+        kmdLbl.style.opacity = '0.55';
+        if (wasMulti) $('wiz-build-kernel').checked = true;
+        if (kmd && kmd.sdk_present) {
+          kmdBadge.textContent = '当前分支不支持';
+          kmdBadge.className = 'badge badge-neutral';
+          kmdDesc.textContent = kmd.reason || '当前 SDK build.sh 未检测到 kernel_multidtb';
+        } else {
+          kmdBadge.className = 'badge hidden';
+          kmdDesc.textContent = '无 SDK 模式';
+        }
+      }
 
       // Auto-select & display firmware build checkbox based on SDK logo partition detection
       const fwBadge = $('wiz-fw-logo-badge');
@@ -2910,6 +2945,7 @@
       output_path: $('wiz-output-path').value.trim(),
       build_uboot: $('wiz-build-uboot').checked,
       build_kernel: $('wiz-build-kernel').checked,
+      build_kernel_multidtb: $('wiz-build-kernel-multidtb').checked,
       sync_ko: $('wiz-sync-ko').checked,
       force_no_ko: $('wiz-force-no-ko').checked,
       skip_firmware: !$('wiz-build-firmware').checked,
@@ -2945,6 +2981,17 @@
       errEl.classList.remove('hidden');
     }
   }
+
+  $('wiz-build-kernel').addEventListener('change', () => {
+    if ($('wiz-build-kernel').checked) {
+      $('wiz-build-kernel-multidtb').checked = false;
+    }
+  });
+  $('wiz-build-kernel-multidtb').addEventListener('change', () => {
+    if ($('wiz-build-kernel-multidtb').checked) {
+      $('wiz-build-kernel').checked = false;
+    }
+  });
 
   $('btn-start-dryrun').addEventListener('click', () => submitBuild(true));
   $('btn-start-build').addEventListener('click', () => submitBuild(false));

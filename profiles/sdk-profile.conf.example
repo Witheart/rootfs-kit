@@ -34,6 +34,7 @@ ROOTFS_EXPECTED_BRANCH=""
 SDK_PRE_BUILD_CMD=""
 SDK_BUILD_UBOOT_CMD="./build.sh uboot"
 SDK_BUILD_KERNEL_CMD="./build.sh kernel"
+SDK_BUILD_KERNEL_MULTIDTB_CMD="./build.sh kernel_multidtb"
 SDK_BUILD_FIRMWARE_CMD="./build.sh firmware"
 SDK_BUILD_UPDATEIMG_CMD="./build.sh updateimg"
 # 可选后置命令（全量包生成后执行）

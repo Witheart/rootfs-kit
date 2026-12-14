@@ -28,6 +28,7 @@ GIT_REF=""
 BASE_INPUT=""
 BUILD_UBOOT=0
 BUILD_KERNEL=0
+BUILD_KERNEL_MULTIDTB=0
 SYNC_KO=0
 SKIP_FIRMWARE=0
 SKIP_UPDATEIMG=0
@@ -86,7 +87,8 @@ show_help() {
 
 SDK 编译与模块同步:
   --build-uboot             打包前在 SDK 中执行 SDK_BUILD_UBOOT_CMD
-  --build-kernel            打包前在 SDK 中执行 SDK_BUILD_KERNEL_CMD
+  --build-kernel            打包前在 SDK 中执行 SDK_BUILD_KERNEL_CMD（单设备树，与 --build-kernel-multidtb 互斥）
+  --build-kernel-multidtb   打包前在 SDK 中执行 SDK_BUILD_KERNEL_MULTIDTB_CMD（多设备树 HWDTB，与 --build-kernel 互斥）
   --sync-ko, --sync-wifi-ko 检查并同步 Profile KO_SYNC_MAP 中变更的内核模块到 rootfs
   --skip-firmware           跳过 SDK_BUILD_FIRMWARE_CMD
   --skip-updateimg          跳过 SDK_BUILD_UPDATEIMG_CMD
@@ -167,6 +169,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --build-kernel)
             BUILD_KERNEL=1
+            shift
+            ;;
+        --build-kernel-multidtb)
+            BUILD_KERNEL_MULTIDTB=1
             shift
             ;;
         --sync-ko|--sync-wifi-ko)
@@ -435,6 +441,7 @@ ROOTFS_EXPECTED_BRANCH="${ROOTFS_EXPECTED_BRANCH:-}"
 SDK_PRE_BUILD_CMD="${SDK_PRE_BUILD_CMD:-}"
 SDK_BUILD_UBOOT_CMD="${SDK_BUILD_UBOOT_CMD-./build.sh uboot}"
 SDK_BUILD_KERNEL_CMD="${SDK_BUILD_KERNEL_CMD-./build.sh kernel}"
+SDK_BUILD_KERNEL_MULTIDTB_CMD="${SDK_BUILD_KERNEL_MULTIDTB_CMD-./build.sh kernel_multidtb}"
 SDK_BUILD_FIRMWARE_CMD="${SDK_BUILD_FIRMWARE_CMD-./build.sh firmware}"
 SDK_BUILD_UPDATEIMG_CMD="${SDK_BUILD_UPDATEIMG_CMD-./build.sh updateimg}"
 SDK_POST_UPDATEIMG_CMD="${SDK_POST_UPDATEIMG_CMD:-}"
@@ -496,8 +503,12 @@ elif [[ "$CLI_AUTO_COMMIT" == "1" ]]; then
 fi
 
 # Validate mode combinations cleanly before executing
-if [[ -z "$SDK_DIR" && ( $BUILD_UBOOT -eq 1 || $BUILD_KERNEL -eq 1 ) ]]; then
-    echo "错误: 未配置 SDK_DIR (当前为无 SDK 独立模式)，无法执行 --build-uboot 或 --build-kernel。" >&2
+if [[ $BUILD_KERNEL -eq 1 && $BUILD_KERNEL_MULTIDTB -eq 1 ]]; then
+    echo "错误: --build-kernel (单设备树) 与 --build-kernel-multidtb (多设备树) 互斥，请仅选择其一。" >&2
+    exit 1
+fi
+if [[ -z "$SDK_DIR" && ( $BUILD_UBOOT -eq 1 || $BUILD_KERNEL -eq 1 || $BUILD_KERNEL_MULTIDTB -eq 1 ) ]]; then
+    echo "错误: 未配置 SDK_DIR (当前为无 SDK 独立模式)，无法执行 --build-uboot / --build-kernel / --build-kernel-multidtb。" >&2
     exit 1
 fi
 if [[ $FROM_GIT -eq 1 && -z "$REPO_DIR" ]]; then
@@ -881,7 +892,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
     fi
     echo "--- 计划执行动作 ---"
     echo "  1) 来源模式: $([[ -n "$BOARD_HOST" ]] && echo "board=$BOARD_HOST" || ([[ -n "$BOARD_IMG" ]] && echo "board-img=$BOARD_IMG" || echo "from-git"))"
-    echo "  2) build uboot=$BUILD_UBOOT, build kernel=$BUILD_KERNEL, sync-ko=$SYNC_KO"
+    echo "  2) build uboot=$BUILD_UBOOT, build kernel=$BUILD_KERNEL, build kernel_multidtb=$BUILD_KERNEL_MULTIDTB, sync-ko=$SYNC_KO"
     echo "  3) /etc/buildinfo: $([[ -n "${COMMIT_MSG//[$' \t\r\n']/}" ]] && echo "已提供版本说明 (${#COMMIT_MSG} chars)" || echo "未传入 (正式执行必须通过 -m/--msg 或 --msg-file 指定，或在终端交互输入)")"
     echo "  4) 敏感残留策略: nm=${NM_POLICY}, trash=${TRASH_POLICY}"
     echo "  5) extract_diff=$(( (FROM_GIT == 0 && NO_EXTRACT == 0) ? 1 : 0 )), auto-commit=$AUTO_COMMIT, auto-push=$AUTO_PUSH"
@@ -1466,7 +1477,7 @@ detect_kernel_version() {
         echo "$KERNEL_VERSION_OVERRIDE"
         return 0
     fi
-    if [[ $BUILD_KERNEL -eq 0 && -n "${BOARD_KERNEL_RELEASE:-}" ]]; then
+    if [[ $BUILD_KERNEL -eq 0 && $BUILD_KERNEL_MULTIDTB -eq 0 && -n "${BOARD_KERNEL_RELEASE:-}" ]]; then
         echo "$BOARD_KERNEL_RELEASE"
         return 0
     fi
@@ -1679,6 +1690,7 @@ archive_release_artifacts() {
         printf 'KERNEL_BRANCH="%s"\n' "$k_branch"
         printf 'KERNEL_COMMIT="%s"\n' "$k_sha"
         printf 'KERNEL_VERSION="%s"\n' "${BUILD_KVER:-unknown}"
+        printf 'KERNEL_BUILD_MODE="%s"\n' "$([[ $BUILD_KERNEL_MULTIDTB -eq 1 ]] && echo "kernel_multidtb" || ([[ $BUILD_KERNEL -eq 1 ]] && echo "kernel" || echo "skip"))"
         printf 'REPO_DIR="%s"\n' "$REPO_DIR"
         printf 'REPO_BRANCH="%s"\n' "$r_branch"
         printf 'REPO_COMMIT="%s"\n' "$r_sha"
@@ -1716,7 +1728,7 @@ fi
 
 SDK_WILL_BUILD=0
 if [[ -n "$SDK_DIR" ]]; then
-    if [[ $BUILD_UBOOT -eq 1 || $BUILD_KERNEL -eq 1 || ( $SKIP_FIRMWARE -eq 0 && -n "$SDK_BUILD_FIRMWARE_CMD" ) || ( $SKIP_UPDATEIMG -eq 0 && -n "$SDK_BUILD_UPDATEIMG_CMD" ) ]]; then
+    if [[ $BUILD_UBOOT -eq 1 || $BUILD_KERNEL -eq 1 || $BUILD_KERNEL_MULTIDTB -eq 1 || ( $SKIP_FIRMWARE -eq 0 && -n "$SDK_BUILD_FIRMWARE_CMD" ) || ( $SKIP_UPDATEIMG -eq 0 && -n "$SDK_BUILD_UPDATEIMG_CMD" ) ]]; then
         SDK_WILL_BUILD=1
     fi
 fi
@@ -1745,12 +1757,22 @@ fi
 if [[ $BUILD_KERNEL -eq 1 ]]; then
     if [[ -n "$SDK_BUILD_KERNEL_CMD" ]]; then
         rk_update_lock_stage "build_kernel"
-        rk_timer_start "编译 Kernel"
-        echo "[Step 1b] 以 ${SDK_USER} 执行 SDK Kernel 编译: ${SDK_BUILD_KERNEL_CMD}"
+        rk_timer_start "编译 Kernel (单设备树)"
+        echo "[Step 1b] 以 ${SDK_USER} 执行 SDK Kernel 单设备树编译: ${SDK_BUILD_KERNEL_CMD}"
         run_as_sdk_user "cd '$SDK_DIR' && ${SDK_BUILD_KERNEL_CMD}"
         rk_timer_end
     else
         echo "[Step 1b] Profile 未配置 SDK_BUILD_KERNEL_CMD，跳过 Kernel 编译。"
+    fi
+elif [[ $BUILD_KERNEL_MULTIDTB -eq 1 ]]; then
+    if [[ -n "$SDK_BUILD_KERNEL_MULTIDTB_CMD" ]]; then
+        rk_update_lock_stage "build_kernel_multidtb"
+        rk_timer_start "编译 Kernel (多设备树)"
+        echo "[Step 1b] 以 ${SDK_USER} 执行 SDK Kernel 多设备树编译: ${SDK_BUILD_KERNEL_MULTIDTB_CMD}"
+        run_as_sdk_user "cd '$SDK_DIR' && ${SDK_BUILD_KERNEL_MULTIDTB_CMD}"
+        rk_timer_end
+    else
+        echo "[Step 1b] Profile 未配置 SDK_BUILD_KERNEL_MULTIDTB_CMD，跳过 Kernel 多设备树编译。"
     fi
 fi
 
