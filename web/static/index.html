@@ -13,8 +13,11 @@
     <div class="login-card">
       <div class="login-brand">
         <div class="brand-badge">RK</div>
-        <div>
-          <h1>rootfs-kit</h1>
+        <div style="min-width:0;flex:1">
+          <div class="inline-action" style="justify-content:space-between;gap:8px">
+            <h1>rootfs-kit</h1>
+            <button type="button" id="login-version-btn" class="version-pill" title="点击查看版本更新日志">v1.0.0-261215</button>
+          </div>
           <p class="muted small">根文件系统构建与发布控制台</p>
         </div>
       </div>
@@ -40,9 +43,10 @@
     <aside class="sidebar">
       <div class="sidebar-header">
         <div class="brand-badge">RK</div>
-        <div>
+        <div style="min-width:0;flex:1">
           <div class="brand-title">rootfs-kit</div>
           <div id="sidebar-host" class="brand-sub">build-host</div>
+          <button type="button" id="sidebar-version-btn" class="version-pill mt-4" title="点击查看历代版本更新日志">v1.0.0-261215</button>
         </div>
       </div>
 
@@ -1886,6 +1890,26 @@
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- 版本更新日志模态框（左版本列表 / 右更新详情） -->
+  <div id="changelog-modal" class="modal-overlay hidden">
+    <div class="modal-card cl-modal-card">
+      <div class="modal-header">
+        <div>
+          <span class="badge badge-info">版本与更新记录</span>
+          <h3 class="mt-4">rootfs-kit 更新日志</h3>
+        </div>
+        <button type="button" id="cl-close-btn" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+      <div class="cl-split">
+        <div class="cl-sidebar">
+          <div class="cl-sidebar-title">历史版本（最新置顶）</div>
+          <div id="cl-ver-list" class="cl-ver-list"></div>
+        </div>
+        <div id="cl-detail" class="cl-detail"></div>
+      </div>
     </div>
   </div>
 

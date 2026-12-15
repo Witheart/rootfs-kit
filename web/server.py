@@ -56,6 +56,23 @@ class RootfsKitHTTPServer(ThreadingHTTPServer):
         super().__init__(server_address, RequestHandler)
 
 
+def load_app_changelog(tool_dir: Path) -> Dict[str, Any]:
+    """Load structured release notes from web/changelog.json (newest first)."""
+    cl_path = tool_dir / "web" / "changelog.json"
+    fallback = {"current": "v1.0.0-261215", "releases": []}
+    if not cl_path.is_file():
+        return fallback
+    try:
+        data = json.loads(cl_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return fallback
+        releases = data.get("releases") if isinstance(data.get("releases"), list) else []
+        current = str(data.get("current") or (releases[0].get("version") if releases else "v1.0.0-261215"))
+        return {"current": current, "releases": releases}
+    except Exception:
+        return fallback
+
+
 def build_pipeline_docs(tool_dir: Path) -> Dict[str, Any]:
     """Return structured, live-verified documentation of build pipeline, storage concepts, and offline sealing rules."""
     script_path = tool_dir / "scripts" / "release_build.sh"
@@ -453,14 +470,20 @@ class RequestHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/auth/status":
                 user = self._current_user()
+                cl_info = load_app_changelog(self.ctx.tool_dir)
                 self._send_json(200, {
                     "has_users": self.ctx.auth.has_users(),
                     "authenticated": bool(user),
                     "user": user,
                     "is_root": self.ctx.is_root,
                     "hostname": self.ctx.hostname,
+                    "app_version": cl_info["current"],
                     "default_release_out_dir": self.ctx.inspector.get_default_release_out_dir(),
                 })
+                return
+
+            if path == "/api/changelog":
+                self._send_json(200, load_app_changelog(self.ctx.tool_dir))
                 return
 
             if path == "/api/auth/me":
@@ -917,10 +940,12 @@ class RequestHandler(BaseHTTPRequestHandler):
                 token, user = res
                 self.ctx.audit.log(user["username"], user["role"], ip, "auth.login", {})
                 cookie_val = f"{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400"
+                cl_info = load_app_changelog(self.ctx.tool_dir)
                 self._send_json(200, {
                     "user": user,
                     "is_root": self.ctx.is_root,
                     "hostname": self.ctx.hostname,
+                    "app_version": cl_info["current"],
                     "default_release_out_dir": self.ctx.inspector.get_default_release_out_dir(),
                 }, {"Set-Cookie": cookie_val})
                 return

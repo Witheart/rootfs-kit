@@ -32,6 +32,9 @@
     tourBootedForUser: '',
     credSetupBootedForUser: '',
     defaultReleaseOutDir: '',
+    appVersion: 'v1.0.0-261215',
+    changelogData: null,
+    selectedChangelogVer: '',
     archivesItems: [],
     archiveKindFilter: 'all', // 'all' | 'release' | 'backup'
   };
@@ -276,6 +279,7 @@
       state.hostname = st.hostname || '';
       state.isRoot = Boolean(st.is_root);
       state.defaultReleaseOutDir = st.default_release_out_dir || '';
+      if (st.app_version) updateVersionBadges(st.app_version);
       const infoText = `构建机: ${state.hostname} · 权限: ${state.isRoot ? 'root (完整构建可用)' : '非 root (仅预检/查看)'}`;
       if (st.authenticated && st.user) {
         state.user = st.user;
@@ -304,6 +308,7 @@
       state.isRoot = Boolean(res.is_root);
       state.hostname = res.hostname || state.hostname;
       if (res.default_release_out_dir) state.defaultReleaseOutDir = res.default_release_out_dir;
+      if (res.app_version) updateVersionBadges(res.app_version);
       $('login-password').value = '';
       showApp();
     } catch (err) {
@@ -4805,6 +4810,104 @@
       e.preventDefault();
       if (tourState.stepIdx > 0) renderTourStep(tourState.stepIdx - 1);
     }
+  });
+
+  // ---- Version Badge & Release Changelog Modal ----
+  function updateVersionBadges(ver) {
+    if (!ver) return;
+    state.appVersion = ver;
+    const b1 = $('sidebar-version-btn');
+    const b2 = $('login-version-btn');
+    if (b1) b1.textContent = ver;
+    if (b2) b2.textContent = ver;
+  }
+
+  function renderChangelogDetail(rel, isLatest) {
+    const box = $('cl-detail');
+    if (!box) return;
+    if (!rel) {
+      box.innerHTML = '<div class="muted small">暂无版本更新记录。</div>';
+      return;
+    }
+    const secs = (rel.sections || []).map((sec) => {
+      const cls = sec.kind === 'fix' ? 'is-fix' : 'is-feat';
+      const icon = sec.kind === 'fix' ? '🛠' : '✨';
+      return `
+        <div class="cl-sec-card ${cls}">
+          <div class="cl-sec-head">${icon} ${escHtml(sec.label || '更新内容')}</div>
+          <ul class="cl-sec-list">
+            ${(sec.items || []).map((it) => `<li>${escHtml(it)}</li>`).join('')}
+          </ul>
+        </div>`;
+    }).join('');
+    box.innerHTML = `
+      <div class="cl-detail-head">
+        <div class="inline-action" style="gap:8px;flex-wrap:wrap">
+          <span class="cl-detail-ver">${escHtml(rel.version)}</span>
+          ${isLatest ? '<span class="badge badge-success">当前最新</span>' : ''}
+          ${rel.date ? `<span class="badge badge-neutral mono">${escHtml(rel.date)}</span>` : ''}
+        </div>
+        ${rel.title ? `<div class="cl-detail-title">${escHtml(rel.title)}</div>` : ''}
+        ${rel.summary ? `<div class="cl-detail-summary">${escHtml(rel.summary)}</div>` : ''}
+      </div>
+      ${secs || '<div class="muted small">该版本无详细条目。</div>'}`;
+    box.scrollTop = 0;
+  }
+
+  function renderChangelogList() {
+    const listEl = $('cl-ver-list');
+    const rels = (state.changelogData && state.changelogData.releases) || [];
+    if (!rels.length) {
+      listEl.innerHTML = '<div class="muted small" style="padding:10px">暂无版本记录</div>';
+      renderChangelogDetail(null, false);
+      return;
+    }
+    if (!state.selectedChangelogVer || !rels.some((r) => r.version === state.selectedChangelogVer)) {
+      state.selectedChangelogVer = rels[0].version;
+    }
+    listEl.innerHTML = rels.map((r, idx) => `
+      <button type="button" class="cl-ver-item ${r.version === state.selectedChangelogVer ? 'active' : ''}" data-ver="${escHtml(r.version)}">
+        <div class="cl-ver-top">
+          <span class="cl-ver-code">${escHtml(r.version)}</span>
+          ${idx === 0 ? '<span class="badge badge-success">最新</span>' : ''}
+        </div>
+        <div class="cl-ver-date">${escHtml(r.date || '')}</div>
+        <div class="cl-ver-sub" title="${escHtml(r.title || '')}">${escHtml(r.title || '')}</div>
+      </button>`).join('');
+
+    listEl.querySelectorAll('.cl-ver-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.selectedChangelogVer = btn.dataset.ver;
+        renderChangelogList();
+      });
+    });
+
+    const curIdx = rels.findIndex((r) => r.version === state.selectedChangelogVer);
+    renderChangelogDetail(rels[curIdx >= 0 ? curIdx : 0], curIdx === 0);
+  }
+
+  async function openChangelogModal() {
+    $('changelog-modal').classList.remove('hidden');
+    if (!state.changelogData) {
+      $('cl-ver-list').innerHTML = '<div class="muted small" style="padding:12px">加载中...</div>';
+      $('cl-detail').innerHTML = '<div class="muted small">正在加载版本更新记录...</div>';
+      try {
+        const res = await api('/api/changelog');
+        state.changelogData = res;
+        if (res.current) updateVersionBadges(res.current);
+      } catch (err) {
+        $('cl-detail').innerHTML = `<div class="alert alert-danger">${escHtml(err.message)}</div>`;
+        return;
+      }
+    }
+    renderChangelogList();
+  }
+
+  $('sidebar-version-btn').addEventListener('click', openChangelogModal);
+  $('login-version-btn').addEventListener('click', openChangelogModal);
+  $('cl-close-btn').addEventListener('click', () => $('changelog-modal').classList.add('hidden'));
+  $('changelog-modal').addEventListener('click', (e) => {
+    if (e.target === $('changelog-modal')) $('changelog-modal').classList.add('hidden');
   });
 
   // ---- Optional First-Use Credentials Setup Modal (Git & Public SMB Server) ----
