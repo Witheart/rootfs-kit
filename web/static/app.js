@@ -2084,24 +2084,55 @@
     }
   });
 
+  function truncOpt(str, maxLen = 44) {
+    const s = String(str || '').replace(/\s+/g, ' ').trim();
+    if (s.length <= maxLen) return s;
+    return `${s.slice(0, maxLen)}…`;
+  }
+
+  function renderSelectedGitRefPreview() {
+    const box = $('wiz-git-ref-preview');
+    if (!box) return;
+    const sha = $('wiz-git-ref').value;
+    const commits = state.repoGitLogCommits || [];
+    const target = sha ? commits.find((c) => c.sha === sha) : commits[0];
+    if (!target) {
+      box.classList.add('hidden');
+      box.textContent = '';
+      return;
+    }
+    const dt = (target.date || '').slice(0, 16);
+    const headTag = sha ? '' : '（当前 HEAD）';
+    box.innerHTML = `<div class="mono muted">${escHtml(target.short_sha)}${headTag} · ${escHtml(dt)} · ${escHtml(target.author_name || '')}</div><div class="mt-4">${escHtml(target.subject || '(无提交说明)')}</div>`;
+    box.classList.remove('hidden');
+  }
+
   async function loadRepoGitLog(profileId) {
     const sel = $('wiz-git-ref');
     const prevVal = sel ? sel.value : '';
     try {
       const res = await api(`/api/profiles/${encodeURIComponent(profileId)}/git-log?kind=repo&limit=30`);
       const commits = res.commits || [];
+      state.repoGitLogCommits = commits;
       sel.innerHTML = '<option value="">当前分支最新提交 (HEAD)</option>' + commits.map((c) => {
-        const dt = (c.date || '').slice(0, 16);
-        const label = `${c.short_sha} · ${dt} · ${c.author_name} · ${c.subject}`;
-        return `<option value="${escHtml(c.sha)}">${escHtml(label)}</option>`;
+        const dt = (c.date || '').slice(0, 10);
+        const label = `${c.short_sha} · ${dt} · ${c.author_name} · ${truncOpt(c.subject, 40)}`;
+        return `<option value="${escHtml(c.sha)}" title="${escHtml(c.subject || '')}">${escHtml(label)}</option>`;
       }).join('');
       if (prevVal && commits.some((c) => c.sha === prevVal)) {
         sel.value = prevVal;
       }
+      renderSelectedGitRefPreview();
     } catch (_) {
+      state.repoGitLogCommits = [];
       sel.innerHTML = '<option value="">当前分支最新提交 (HEAD)</option>';
+      renderSelectedGitRefPreview();
     }
   }
+  $('wiz-git-ref').addEventListener('change', () => {
+    renderSelectedGitRefPreview();
+    updateWizardStepSubtitles();
+  });
 
   $('btn-view-commit-diff').addEventListener('click', async () => {
     const pid = $('wiz-profile').value;

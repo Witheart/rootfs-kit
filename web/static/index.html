@@ -385,14 +385,15 @@
                   <!-- 模式 C: Git 离线还原 -->
                   <div id="wiz-panel-from-git" class="mode-panel mt-16 hidden">
                     <div class="inline-action">
-                      <label class="field flex-1">
+                      <label class="field flex-1" style="min-width:0">
                         <span>目标还原版本</span>
                         <select id="wiz-git-ref">
                           <option value="">当前分支最新提交 (HEAD)</option>
                         </select>
                       </label>
-                      <button type="button" id="btn-view-commit-diff" class="btn btn-secondary btn-sm" style="margin-top:20px">查看变更</button>
+                      <button type="button" id="btn-view-commit-diff" class="btn btn-secondary btn-sm" style="margin-top:20px;flex-shrink:0">查看变更</button>
                     </div>
+                    <div id="wiz-git-ref-preview" class="subcard small mt-8 hidden" style="white-space:pre-wrap;word-break:break-word;line-height:1.55"></div>
                   </div>
 
                   <div class="wiz-step-footer">
