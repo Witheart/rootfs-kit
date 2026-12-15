@@ -1521,15 +1521,21 @@ class Inspector:
         if not repo_dir or not os.path.isdir(repo_dir):
             return {"kind": kind, "commits": []}
 
-        fmt = "%H%x1f%h%x1f%ci%x1f%an%x1f%ae%x1f%D%x1f%s"
+        fmt = "%H%x1f%h%x1f%ci%x1f%an%x1f%ae%x1f%D%x1f%s%x1f%B%x1e"
         p = run_as_user(sdk_user, ["git", "-C", repo_dir, "log", f"-n{limit}", f"--format={fmt}"], timeout=15)
         if p.returncode != 0:
             return {"kind": kind, "commits": [], "error": p.stderr.strip()}
         commits = []
-        for ln in p.stdout.splitlines():
-            parts = ln.split("\x1f")
+        for rec in p.stdout.split("\x1e"):
+            rec = rec.lstrip("\r\n")
+            if not rec:
+                continue
+            parts = rec.split("\x1f", 7)
             if len(parts) < 7:
                 continue
+            subject = parts[6].strip()
+            raw_msg = parts[7].replace("\r\n", "\n").strip() if len(parts) >= 8 else subject
+            first_line = raw_msg.splitlines()[0].strip() if raw_msg else subject
             commits.append({
                 "sha": parts[0],
                 "short_sha": parts[1],
@@ -1537,7 +1543,8 @@ class Inspector:
                 "author_name": parts[3],
                 "author_email": parts[4],
                 "refs": parts[5],
-                "subject": parts[6],
+                "subject": first_line or subject,
+                "message": raw_msg or subject,
             })
         return {"kind": kind, "commits": commits}
 

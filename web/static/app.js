@@ -1859,7 +1859,9 @@
         baseBar.classList.add('hidden');
         $('wiz-base-lfs-cred').classList.add('hidden');
         $('wiz-uninit-branches-badge').classList.add('hidden');
+        state.repoGitLogCommits = [];
         $('wiz-git-ref').innerHTML = '<option value="">当前分支最新提交 (HEAD)</option>';
+        renderSelectedGitRefPreview();
       }
 
       // Default board: prefer user account preference, fallback to Profile DEFAULT_BOARD
@@ -2103,7 +2105,8 @@
     }
     const dt = (target.date || '').slice(0, 16);
     const headTag = sha ? '' : '（当前 HEAD）';
-    box.innerHTML = `<div class="mono muted">${escHtml(target.short_sha)}${headTag} · ${escHtml(dt)} · ${escHtml(target.author_name || '')}</div><div class="mt-4">${escHtml(target.subject || '(无提交说明)')}</div>`;
+    const fullMsg = target.message || target.subject || '(无提交说明)';
+    box.innerHTML = `<div class="mono muted">${escHtml(target.short_sha)}${headTag} · ${escHtml(dt)} · ${escHtml(target.author_name || '')}</div><div class="mt-4" style="white-space:pre-wrap;word-break:break-word">${escHtml(fullMsg)}</div>`;
     box.classList.remove('hidden');
   }
 
@@ -2117,7 +2120,7 @@
       sel.innerHTML = '<option value="">当前分支最新提交 (HEAD)</option>' + commits.map((c) => {
         const dt = (c.date || '').slice(0, 10);
         const label = `${c.short_sha} · ${dt} · ${c.author_name} · ${truncOpt(c.subject, 40)}`;
-        return `<option value="${escHtml(c.sha)}" title="${escHtml(c.subject || '')}">${escHtml(label)}</option>`;
+        return `<option value="${escHtml(c.sha)}" title="${escHtml(c.message || c.subject || '')}">${escHtml(label)}</option>`;
       }).join('');
       if (prevVal && commits.some((c) => c.sha === prevVal)) {
         sel.value = prevVal;
