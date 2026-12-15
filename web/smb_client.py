@@ -526,13 +526,10 @@ def format_changelog_text(
     img_name = (image_filename or "").strip()
 
     blocks: List[str] = []
-    if k and r:
+    if k:
         blocks.append(f"【Kernel 修改】\n{k}")
+    if r:
         blocks.append(f"【Rootfs 修改】\n{r}")
-    elif k:
-        blocks.append(f"【Kernel 修改】\n{k}")
-    elif r:
-        blocks.append(r)
 
     if md5_val:
         if img_name:

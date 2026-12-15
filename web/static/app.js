@@ -3538,7 +3538,7 @@
                 ${a.is_backup ? '<span class="badge badge-warn">覆盖前备份</span>' : '<span class="badge badge-info">正式发布</span>'}
                 ${a.display_time ? `<span class="small muted mono">${escHtml(a.display_time)}</span>` : ''}
               </div>
-              <div class="mt-4">${escHtml(a.commit_message || '(无版本说明)')}</div>
+              <div class="mt-4" style="white-space:pre-wrap">${escHtml(a.commit_message || '(无版本说明)')}</div>
               <div class="small muted mono mt-4">
                 Kernel: ${escHtml(a.kernel_branch || '-')} @ ${escHtml(a.kernel_commit || '-')} (${escHtml(a.kernel_version || '-')})
                 · ROOTFS: ${escHtml(a.repo_branch || '-')} @ ${escHtml(a.repo_commit || '-')}
@@ -4984,13 +4984,11 @@
     const remoteName = $('sp-remote-name').value.trim();
     const md5Val = spGetCurrentSourceMd5();
     const blocks = [];
-    if (k && r) {
+    if (k) {
       blocks.push(`【Kernel 修改】\n${k}`);
+    }
+    if (r) {
       blocks.push(`【Rootfs 修改】\n${r}`);
-    } else if (k) {
-      blocks.push(`【Kernel 修改】\n${k}`);
-    } else if (r) {
-      blocks.push(r);
     }
     if (incMd5) {
       const md5Display = md5Val || '(发布时将自动计算并写入该镜像的 MD5)';

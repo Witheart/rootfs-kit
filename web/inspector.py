@@ -1621,17 +1621,48 @@ class Inspector:
 
     @staticmethod
     def _parse_env_text(text: str) -> Dict[str, str]:
+        """Parse KEY=VALUE env text, properly supporting multi-line quoted values like COMMIT_MESSAGE."""
         kv: Dict[str, str] = {}
-        for raw in text.splitlines():
+        cur_key: Optional[str] = None
+        cur_quote: str = ""
+        cur_lines: List[str] = []
+
+        for raw in (text or "").splitlines():
+            if cur_key is not None:
+                stripped_r = raw.rstrip("\r")
+                if stripped_r.endswith(cur_quote) and not stripped_r.endswith("\\" + cur_quote):
+                    cur_lines.append(stripped_r[:-1])
+                    kv[cur_key] = "\n".join(cur_lines)
+                    cur_key = None
+                    cur_quote = ""
+                    cur_lines = []
+                else:
+                    cur_lines.append(stripped_r)
+                continue
+
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
-            k, v = line.split("=", 1)
+            k, v_raw = raw.split("=", 1)
             k = k.strip()
-            v = v.strip()
-            if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
-                v = v[1:-1]
-            kv[k] = v
+            if not k or k.startswith("#"):
+                continue
+            v = v_raw.lstrip(" \t").rstrip("\r")
+            if v and v[0] in ('"', "'"):
+                q = v[0]
+                v_rstripped = v.rstrip(" \t")
+                if len(v_rstripped) >= 2 and v_rstripped[-1] == q and not v_rstripped.endswith("\\" + q):
+                    kv[k] = v_rstripped[1:-1]
+                else:
+                    # Multi-line quoted value continues onto subsequent lines
+                    cur_key = k
+                    cur_quote = q
+                    cur_lines = [v[1:]]
+            else:
+                kv[k] = v.strip()
+
+        if cur_key is not None:
+            kv[cur_key] = "\n".join(cur_lines)
         return kv
 
     def inspect_repo_base_branches(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -3011,22 +3042,12 @@ done
         return ordered
 
     def _parse_env_file(self, path: Path) -> Dict[str, str]:
-        kv: Dict[str, str] = {}
         if not path.is_file():
-            return kv
+            return {}
         try:
-            for ln in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                ln = ln.strip()
-                if not ln or ln.startswith("#") or "=" not in ln:
-                    continue
-                k, v = ln.split("=", 1)
-                v = v.strip()
-                if len(v) >= 2 and ((v[0] == '"' and v[-1] == '"') or (v[0] == "'" and v[-1] == "'")):
-                    v = v[1:-1]
-                kv[k.strip()] = v
+            return self._parse_env_text(path.read_text(encoding="utf-8", errors="replace"))
         except Exception:
-            pass
-        return kv
+            return {}
 
     @staticmethod
     def get_samba_shares() -> List[Dict[str, str]]:
