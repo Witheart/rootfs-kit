@@ -5027,6 +5027,7 @@
     refsLoadedFor: '',
     userEditedName: false,
     md5Cache: {},        // filename -> md5 hex
+    browseSeq: 0,
   };
 
   function spShowError(msg) {
@@ -5244,14 +5245,21 @@
 
   async function spBrowse(targetUnc, saveCred = false) {
     spShowError('');
+    const seq = ++spState.browseSeq;
     const listEl = $('sp-dir-list');
-    listEl.innerHTML = '<div class="muted small" style="padding:14px">正在连接公用服务器并读取目录...</div>';
+    if (spState.browsed) {
+      listEl.classList.add('loading');
+      $('sp-path-status').textContent = '正在读取公用服务器目录...';
+    } else {
+      listEl.innerHTML = '<div class="muted small" style="padding:14px">正在连接公用服务器并读取目录...</div>';
+    }
     try {
       const body = {
         ...spAuthPayload(saveCred),
         unc_path: (targetUnc || '').trim(),
       };
       const res = await api('/api/smb/browse', { method: 'POST', body });
+      if (seq !== spState.browseSeq) return;
       if (res.user) {
         state.user = res.user;
         $('sp-cred-pass').value = '';
@@ -5300,11 +5308,19 @@
       }
       $('sp-path-status').textContent = statusParts.join(' · ');
       spRenderDirList();
+      listEl.scrollTop = 0;
     } catch (err) {
-      listEl.innerHTML = `<div class="muted small" style="padding:14px">无法读取目录：${escHtml(err.message)}</div>`;
+      if (seq !== spState.browseSeq) return;
+      if (!spState.browsed) {
+        listEl.innerHTML = `<div class="muted small" style="padding:14px">无法读取目录：${escHtml(err.message)}</div>`;
+      }
       spShowError(err.message);
       if (err.message.includes('认证') || err.message.includes('用户名') || err.message.includes('密码')) {
         $('sp-cred-editor').classList.remove('hidden');
+      }
+    } finally {
+      if (seq === spState.browseSeq) {
+        listEl.classList.remove('loading');
       }
     }
   }
