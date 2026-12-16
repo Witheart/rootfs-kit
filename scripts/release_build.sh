@@ -1822,6 +1822,8 @@ if [[ -n "$BOARD_HOST" ]]; then
     BOARD_CACHE="${WORK_BASE}/board_cache_${SDK_CACHE_TAG}_$(rk_board_ip "$BOARD_HOST")"
     mkdir -p "$BOARD_CACHE"
 
+    echo "  正在执行板端文件系统落盘 (sync)..."
+    rk_ssh_exec "sync"
     rk_ssh_exec "mkdir -p '$BOARD_ROOT' && (mountpoint -q '$BOARD_ROOT' || mount --bind / '$BOARD_ROOT')"
     BOARD_MOUNTED=1
 

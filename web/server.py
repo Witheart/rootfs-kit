@@ -134,7 +134,7 @@ def build_pipeline_docs(tool_dir: Path) -> Dict[str, Any]:
         "pipeline_steps": [
             {"step": "Step 0", "title": "并发锁预检与覆盖前备份", "mutates_board": False, "detail": "获取 SDK / 数据仓 / 开发板三把并发锁；若开启「备份旧镜像」，优先通过同分区硬链接秒级备份 rockdev/rootfs.ext4 与 update.img。"},
             {"step": "Step 1", "title": "SDK 编译 U-Boot 与 Kernel", "mutates_board": False, "detail": "以 SDK_USER 身份按勾选项执行 ./build.sh uboot 与 ./build.sh kernel，产出最新 uboot.img、boot.img 与内核 .ko 模块。"},
-            {"step": "Step 2", "title": "板端同步与暂存区离线封板清理", "mutates_board": False, "detail": "在板端只读 bind mount 根目录，通过 rsync 增量同步至构建机缓存并拷入独立 STAGE_DIR；随后仅在 STAGE_DIR 内执行离线封板清理（绝不修改在线母机！）。"},
+            {"step": "Step 2", "title": "板端同步与暂存区离线封板清理", "mutates_board": False, "detail": "先在板端执行 sync 将内核脏页落盘，再只读 bind mount 根目录，通过 rsync 增量同步至构建机缓存并拷入独立 STAGE_DIR；随后仅在 STAGE_DIR 内执行离线封板清理（绝不修改在线母机！）。"},
             {"step": "Step 2.5", "title": "敏感残留检测（NetworkManager & 垃圾桶）", "mutates_board": False, "detail": "扫描 STAGE_DIR 内的 /etc/NetworkManager/system-connections 与用户 Trash；按预设策略（保留 / 清空 / 运行中实时弹窗询问）处理。"},
             {"step": "Step 3", "title": "按分支规则同步内核 .ko 与写入 /etc/buildinfo", "mutates_board": False, "detail": "读取数据仓分支 ko_sync.conf 校验并更新 WiFi 等 .ko 模块（SHA-256 一致则跳过）；追加本次构建时间、内核版本与版本说明至 /etc/buildinfo。"},
             {"step": "Step 4", "title": "提取 Git 差异与 LFS 规范校验", "mutates_board": False, "detail": "解压分支底座镜像（.img.zst / .img），对比 STAGE_DIR 生成 overlay/ 与 meta/ 清单（权限、属主、软链、空目录、删除列表、apt 包清单），并校验 >=2MB 文件已命中 Git LFS。"},
