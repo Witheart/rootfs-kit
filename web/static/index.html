@@ -288,8 +288,8 @@
                         <input type="text" id="wiz-lfs-user" placeholder="免密可留空" />
                       </label>
                       <label class="field">
-                        <span>LFS 拉取密码 / Token</span>
-                        <input type="password" id="wiz-lfs-pass" autocomplete="off" placeholder="留空优先本地缓存" />
+                        <span>LFS 拉取密码 / Gitea 访问令牌</span>
+                        <input type="password" id="wiz-lfs-pass" autocomplete="off" placeholder="推荐填 Gitea Access Token（留空优先本地缓存）" />
                       </label>
                     </div>
                   </div>
@@ -548,8 +548,8 @@
                             <input type="text" id="wiz-git-push-user" autocomplete="off" placeholder="留空自动使用已保存账号" />
                           </label>
                           <label class="field">
-                            <span>Git 密码 / Token</span>
-                            <input type="password" id="wiz-git-push-pass" autocomplete="off" placeholder="留空自动使用个人已保存密码" />
+                            <span>Git 密码 / Gitea 访问令牌</span>
+                            <input type="password" id="wiz-git-push-pass" autocomplete="off" placeholder="留空自动使用个人已保存 Token / 密码" />
                           </label>
                         </div>
                       </div>
@@ -843,12 +843,12 @@
                 </div>
                 <div class="grid-2">
                   <label class="field">
-                    <span>Git HTTP / GitBlit 账号（可选）</span>
-                    <input type="text" id="uf-git-http-user" autocomplete="off" placeholder="用于免填推送/拉取" />
+                    <span>Git / Gitea 用户名（可选）</span>
+                    <input type="text" id="uf-git-http-user" autocomplete="off" placeholder="用于后台拉取/推送鉴权" />
                   </label>
                   <label class="field">
-                    <span>Git HTTP 密码（可选，留空不改）</span>
-                    <input type="password" id="uf-git-http-pass" autocomplete="new-password" placeholder="服务器加密保存" />
+                    <span>Git 密码 / Gitea 访问令牌（可选，留空不改）</span>
+                    <input type="password" id="uf-git-http-pass" autocomplete="new-password" placeholder="推荐填仅含 repository 权限的 Access Token" />
                   </label>
                 </div>
                 <label class="field">
@@ -1035,7 +1035,7 @@
             </div>
 
             <div id="bm-cred-box" class="subcard mt-8 hidden">
-              <div class="small muted" id="bm-cred-hint">Git HTTP 认证（免密可留空）：</div>
+              <div class="small muted" id="bm-cred-hint">Git 认证（推荐使用 Gitea Personal Access Token）：</div>
               <div class="grid-2 mt-6">
                 <label class="field">
                   <span>Git 用户名</span>
@@ -1449,25 +1449,25 @@
             <input type="text" id="pf-default-board" placeholder="例如 root@192.168.x.x" />
           </label>
           <label class="field">
-            <span>Git HTTP / GitBlit 用户名</span>
-            <input type="text" id="pf-git-push-user" autocomplete="off" placeholder="例如 yourname" />
+            <span>Git / Gitea 用户名</span>
+            <input type="text" id="pf-git-push-user" autocomplete="off" placeholder="例如您的 Gitea 用户名" />
           </label>
         </div>
         <div class="subcard">
           <div class="subcard-title">
-            <span>Git HTTP / GitBlit 免填凭据</span>
-            <span id="pf-git-pass-badge" class="badge badge-neutral">未保存密码</span>
+            <span>Git / Gitea 免填凭据（支持 SSH 仓后台临时 HTTP 改道）</span>
+            <span id="pf-git-pass-badge" class="badge badge-neutral">未保存凭据</span>
           </div>
-          <div class="small muted mt-4">保存后，拉取/推送分支、建立底座拉取 LFS、构建自动推送均自动使用此账号密码，无需每次手动输入；密码使用本机独立密钥加密存储，绝不回传前端。</div>
+          <div class="small muted mt-4">保存后，拉取/推送分支、建立底座拉取 LFS、构建自动推送均由后台临时改道 HTTP 并使用此凭据鉴权（不会改动磁盘仓库的 SSH 配置）；推荐在 Gitea 生成仅勾选 <code>repository</code> 读写权限的 Personal Access Token，服务端独立密钥加密存储且绝不回传前端。</div>
           <div class="grid-2 mt-8">
             <label class="field">
-              <span>Git HTTP 密码 / Token（留空保持不变）</span>
-              <input type="password" id="pf-git-http-pass" autocomplete="new-password" placeholder="输入新密码以保存或更新" />
+              <span>Git 密码 / Gitea 访问令牌（留空保持不变）</span>
+              <input type="password" id="pf-git-http-pass" autocomplete="new-password" placeholder="推荐填写仅含 repository 权限的 Gitea Access Token" />
             </label>
             <div class="field" style="justify-content:flex-end">
               <label class="inline-check hidden" id="pf-clear-git-pass-wrap">
                 <input type="checkbox" id="pf-clear-git-pass" />
-                <span class="small">清除已保存的 Git 密码</span>
+                <span class="small">清除已保存的 Git 密码 / Token</span>
               </label>
             </div>
           </div>
@@ -1845,17 +1845,17 @@
       <form id="cs-form" class="modal-body form-stack">
         <div class="subcard">
           <div class="subcard-title">
-            <span>1. Git HTTP / GitBlit 账号密码（可选）</span>
+            <span>1. Git / Gitea 访问凭据（可选，推荐 Access Token）</span>
             <span id="cs-git-badge" class="badge badge-neutral">未配置</span>
           </div>
           <div class="grid-2 mt-8">
             <label class="field">
-              <span>Git 用户名</span>
-              <input type="text" id="cs-git-user" autocomplete="off" placeholder="例如您的 GitBlit 用户名" />
+              <span>Git / Gitea 用户名</span>
+              <input type="text" id="cs-git-user" autocomplete="off" placeholder="例如您的 Gitea 用户名" />
             </label>
             <label class="field">
-              <span>Git 密码 / Token</span>
-              <input type="password" id="cs-git-pass" autocomplete="new-password" placeholder="留空则跳过或保持已保存密码" />
+              <span>Git 密码 / Gitea 访问令牌</span>
+              <input type="password" id="cs-git-pass" autocomplete="new-password" placeholder="推荐填仅含 repository 权限的 Gitea Access Token" />
             </label>
           </div>
         </div>

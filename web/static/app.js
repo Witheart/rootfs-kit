@@ -572,15 +572,15 @@
     const hasPass = Boolean(state.user.has_git_http_password);
     if (hint) {
       if (hasPass) {
-        hint.innerHTML = `✓ 已在个人设置中保存 Git HTTP 凭据${savedUser ? ` (<code>${escHtml(savedUser)}</code>)` : ''}，下方留空将自动免填使用。<button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px" onclick="window._openPrefsFromHint()">管理凭据</button>`;
-        $('wiz-git-push-pass').placeholder = '留空自动使用个人已保存密码';
+        hint.innerHTML = `✓ 已在个人设置中保存 Git / Gitea 凭据${savedUser ? ` (<code>${escHtml(savedUser)}</code>)` : ''}，下方留空将自动免填使用（SSH 仓库后台自动临时改道 HTTP，不修改磁盘配置）。<button type="button" class="btn btn-ghost btn-xs" style="margin-left:6px" onclick="window._openPrefsFromHint()">管理凭据</button>`;
+        $('wiz-git-push-pass').placeholder = '留空自动使用个人已保存 Token / 密码';
       } else {
-        hint.innerHTML = `未保存个人 Git HTTP 密码；可留空免密或临时填写，也可 <button type="button" class="btn btn-ghost btn-xs" onclick="window._openPrefsFromHint()">在个人设置中保存 GitBlit 账号密码</button> 避免每次手动输入。`;
-        $('wiz-git-push-pass').placeholder = '仅本次内存有效，或在个人设置保存';
+        hint.innerHTML = `未保存个人 Git / Gitea 访问令牌；可留空或临时填写，推荐 <button type="button" class="btn btn-ghost btn-xs" onclick="window._openPrefsFromHint()">在个人设置中保存 Gitea Access Token</button>（仅需勾选 repository 权限）。`;
+        $('wiz-git-push-pass').placeholder = '推荐填写 Gitea Access Token（仅本次有效或去个人设置保存）';
       }
     }
     if ($('wiz-lfs-pass')) {
-      $('wiz-lfs-pass').placeholder = hasPass ? '留空自动使用个人已保存密码' : '留空优先本地缓存';
+      $('wiz-lfs-pass').placeholder = hasPass ? '留空自动使用个人已保存 Token / 密码' : '留空优先本地缓存（如需远端拉取可填 Gitea Token）';
     }
   }
   window._openPrefsFromHint = () => openPrefsModal();
@@ -654,10 +654,12 @@
 
     const hasPass = Boolean(state.user.has_git_http_password);
     const badgeEl = $('pf-git-pass-badge');
-    badgeEl.textContent = hasPass ? '已加密保存密码' : '未保存密码';
+    badgeEl.textContent = hasPass ? '已加密保存凭据' : '未保存凭据';
     badgeEl.className = `badge ${hasPass ? 'badge-success' : 'badge-neutral'}`;
     $('pf-git-http-pass').value = '';
-    $('pf-git-http-pass').placeholder = hasPass ? '已保存（留空保持不变，输入则覆盖）' : '输入 GitBlit / Git HTTP 密码以保存';
+    $('pf-git-http-pass').placeholder = hasPass
+      ? '已保存（留空保持不变，输入则覆盖）'
+      : '推荐填写仅含 repository 权限的 Gitea Personal Access Token';
     $('pf-clear-git-pass').checked = false;
     $('pf-clear-git-pass-wrap').classList.toggle('hidden', !hasPass);
 
@@ -2539,14 +2541,21 @@
       const reasons = [];
       if (req.needsLfsFetch) reasons.push('该提交的 LFS 源文件未缓存在本地，需从远端拉取');
       if (req.autoPush) reasons.push('已勾选自动推送');
+      const isRewrittenSsh = Boolean(bmState.data && bmState.data.remote_rewritten_http);
       if (req.hasSavedCred) {
-        $('bm-cred-hint').textContent = `✓ ${reasons.join('，')}；已绑定个人 Git HTTP 凭据，下方留空即可自动使用：`;
-        $('bm-git-pass').placeholder = '留空自动使用个人已保存密码';
+        const modeNote = isRewrittenSsh
+          ? '后台将临时改道 Gitea HTTP 并自动使用个人已保存的 Access Token（不修改磁盘 SSH 配置）'
+          : '已绑定个人 Git / Gitea 凭据，下方留空即可自动使用';
+        $('bm-cred-hint').textContent = `✓ ${reasons.join('，')}；${modeNote}：`;
+        $('bm-git-pass').placeholder = '留空自动使用个人已保存 Token / 密码';
       } else {
+        const remoteDesc = isRewrittenSsh
+          ? '远端为 Gitea SSH 仓库，后台将临时改道 HTTP 鉴权，请填写 Git 密码 / Gitea Access Token（推荐仅勾选 repository 权限，并在个人设置保存）'
+          : '远端为 HTTP 仓库且未配置免密凭据，请填写 Git 密码 / Gitea Access Token（或在个人设置中保存）';
         $('bm-cred-hint').textContent = req.mustPass
-          ? `⚠ ${reasons.join('，')}；远端为 HTTP 仓库且未配置免密凭据，请填写 Git 密码（或在个人设置中保存）：`
-          : `${reasons.join('，')}；如需 HTTP 认证请填写凭据：`;
-        $('bm-git-pass').placeholder = req.mustPass ? '必填：远端 HTTP 仓库密码 / Token' : '免密仓库可留空';
+          ? `⚠ ${reasons.join('，')}；${remoteDesc}：`
+          : `${reasons.join('，')}；如需认证请填写 Git 密码 / Gitea Access Token：`;
+        $('bm-git-pass').placeholder = req.mustPass ? '必填：Git 密码 / Gitea Access Token' : '免密仓库可留空';
       }
     }
   }
@@ -3820,7 +3829,7 @@
       const users = res.users || [];
       $('users-table-wrap').innerHTML = `
         <table>
-          <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>绑定 Git 身份</th><th>GitBlit 凭据</th><th>密码状态</th><th>操作</th></tr></thead>
+          <thead><tr><th>用户名</th><th>显示名</th><th>角色</th><th>绑定 Git 身份</th><th>Git / Gitea 凭据</th><th>密码状态</th><th>操作</th></tr></thead>
           <tbody>
             ${users.map((u) => `
               <tr>
@@ -4661,8 +4670,8 @@
     {
       selector: '#btn-user-menu-toggle',
       view: null,
-      title: '配置个人 GitBlit 凭据与偏好',
-      desc: '点击左下角头像打开「个人偏好与 Git 凭据」，可加密保存您的 GitBlit/Git HTTP 账号密码（后续拉取、建底座、自动推送全部免填），也可随时在这里重新打开本引导。',
+      title: '配置个人 Git / Gitea 凭据与偏好',
+      desc: '点击左下角头像打开「个人偏好与 Git 凭据」，可加密保存您的 Gitea 用户名与 Personal Access Token（推荐仅勾选 repository 读写权限），后续拉取、建底座、自动推送将由后台自动临时改道 HTTP 鉴权，不修改磁盘 SSH 配置。',
     },
   ];
 
@@ -4953,7 +4962,9 @@
 
     $('cs-git-user').value = prefs.git_push_user || '';
     $('cs-git-pass').value = '';
-    $('cs-git-pass').placeholder = hasGit ? '已加密保存（留空保持不变）' : '可选：GitBlit / Git HTTP 密码';
+    $('cs-git-pass').placeholder = hasGit
+      ? '已加密保存（留空保持不变）'
+      : '可选：推荐填写仅含 repository 权限的 Gitea Access Token';
     const gb = $('cs-git-badge');
     gb.textContent = hasGit ? '✓ 已加密保存' : '未配置';
     gb.className = `badge ${hasGit ? 'badge-success' : 'badge-neutral'}`;
