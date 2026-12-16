@@ -36,6 +36,11 @@ STREAM_CHUNK_SIZE = 1024 * 1024  # 1MB for large update.img downloads
 
 class AppContext:
     def __init__(self, tool_dir: Path, users_file: Path, data_dir: Path) -> None:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(str(data_dir), 0o700)
+        except OSError:
+            pass
         self.tool_dir = tool_dir
         self.static_dir = tool_dir / "web" / "static"
         self.auth = AuthManager(users_file, sessions_file=data_dir / "sessions.local.json")
@@ -121,7 +126,7 @@ def build_pipeline_docs(tool_dir: Path) -> Dict[str, Any]:
                 "id": "git_repo",
                 "name": "Git 差异数据仓 (base/ + overlay/ + meta/)",
                 "where": "<ROOTFS_REPO> 对应分支（base/*.img.zst + overlay/ + meta/ + ko_sync.conf）",
-                "when": "Step 4 提取差异 → Step 6 本地 Git 提交 → Step 9 推送远端 GitBlit/Git LFS",
+                "when": "Step 4 提取差异 → Step 6 本地 Git 提交 → Step 9 推送远端 Git / Git LFS",
                 "purpose": "版本追溯与无板重构：只保存相对底座镜像的增量文件与权限/软链/删除清单（大文件走 Git LFS），既可查看每次改了哪些系统文件，也可脱离开发板用 --from-git 秒级还原任意历史版本。",
                 "note": "Git 推送放在 Step 9（出包与归档全部完成后），避免远端网络波动耽误本地拿到 update.img。",
             },
@@ -261,8 +266,10 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def _resolve_git_http_auth(self, user: Dict[str, Any], raw_user: Any, raw_pass: Any) -> Tuple[str, str]:
         saved_user, saved_pass = self.ctx.auth.get_git_http_credentials(user["username"])
-        eff_user = str(raw_user or "").strip() or saved_user
         eff_pass = str(raw_pass or "") or saved_pass
+        eff_user = str(raw_user or "").strip() or saved_user
+        if eff_pass and not eff_user:
+            eff_user = str(user.get("username") or "").strip()
         return eff_user, eff_pass
 
     def _resolve_smb_auth(self, user: Dict[str, Any], body: Dict[str, Any]) -> Tuple[str, str, str]:
@@ -1059,7 +1066,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/profiles/([^/]+)/lfs-prune$", path)
             if m:
                 pid = urllib.parse.unquote(m.group(1))
-                res = self.ctx.inspector.prune_lfs_cache(pid, user=user)
+                g_user, g_pass = self._resolve_git_http_auth(user, None, None)
+                res = self.ctx.inspector.prune_lfs_cache(pid, user=user, git_user=g_user, git_password=g_pass)
                 self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "lfs.prune", {"profile": pid, "freed_bytes": res.get("freed_bytes", 0)})
                 self._send_json(200, res)
                 return

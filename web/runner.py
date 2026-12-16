@@ -20,7 +20,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .auth import chown_to_invoker, now_iso
-from .inspector import Inspector, can_operate_repo, chown_to_user, probe_resource_lock, write_git_askpass_script
+from .inspector import (
+    GIT_URL_REWRITES_ENV,
+    Inspector,
+    can_operate_repo,
+    chown_to_user,
+    format_git_url_rewrites_env,
+    probe_resource_lock,
+    write_git_askpass_script,
+)
 from . import smb_client
 
 EVENT_MARKER = "@@RK_EVENT@@"
@@ -401,6 +409,11 @@ class JobManager:
         self.inspector = inspector
 
         self.logs_dir.mkdir(parents=True, exist_ok=True)
+        for _d in (self.data_dir, self.logs_dir):
+            try:
+                os.chmod(str(_d), 0o700)
+            except OSError:
+                pass
         chown_to_invoker(self.data_dir)
         chown_to_invoker(self.logs_dir)
 
@@ -769,6 +782,9 @@ class JobManager:
             env["ROOTFS_KIT_DEFAULT_SDK_USER"] = str(prof["SDK_USER"])
         if askpass_path:
             env["ROOTFS_KIT_GIT_ASKPASS"] = str(askpass_path)
+        rewrite_spec = format_git_url_rewrites_env(self.inspector.get_git_url_rewrites())
+        if rewrite_spec:
+            env[GIT_URL_REWRITES_ENV] = rewrite_spec
 
         t = threading.Thread(
             target=self._run_job_thread,
@@ -961,6 +977,9 @@ class JobManager:
             env["ROOTFS_KIT_DEFAULT_SDK_USER"] = str(prof["SDK_USER"])
         if askpass_path:
             env["ROOTFS_KIT_GIT_ASKPASS"] = str(askpass_path)
+        rewrite_spec = format_git_url_rewrites_env(self.inspector.get_git_url_rewrites())
+        if rewrite_spec:
+            env[GIT_URL_REWRITES_ENV] = rewrite_spec
 
         t = threading.Thread(
             target=self._run_job_thread,

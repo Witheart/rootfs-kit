@@ -26,6 +26,92 @@ def _default_sdk_user() -> str:
     return os.environ.get("SUDO_USER") or os.environ.get("USER") or pwd.getpwuid(os.getuid()).pw_name
 
 
+GIT_URL_REWRITES_ENV = "ROOTFS_KIT_GIT_URL_REWRITES"
+
+
+def _normalize_url_prefix(url: str) -> str:
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    if "://" in s and not s.endswith("/"):
+        s += "/"
+    return s
+
+
+def parse_git_url_rewrites_spec(spec: str) -> List[Tuple[str, str]]:
+    """Parse temporary 'from_prefix=to_prefix' rules separated by ';' or newlines."""
+    rules: List[Tuple[str, str]] = []
+    if not spec:
+        return rules
+    for chunk in re.split(r"[;\r\n]+", str(spec)):
+        item = chunk.strip()
+        if not item or item.startswith("#") or "=" not in item:
+            continue
+        src, dst = item.split("=", 1)
+        src_n = _normalize_url_prefix(src)
+        dst_n = _normalize_url_prefix(dst)
+        if src_n and dst_n and src_n != dst_n:
+            rules.append((src_n, dst_n))
+    return rules
+
+
+def load_git_url_rewrites(config_file: Optional[Path] = None) -> List[Tuple[str, str]]:
+    """Load temporary SSH->HTTP Git URL rewrite rules (env first, then local untracked JSON)."""
+    env_spec = (os.environ.get(GIT_URL_REWRITES_ENV) or "").strip()
+    if env_spec:
+        return parse_git_url_rewrites_spec(env_spec)
+
+    if config_file is None:
+        config_file = Path(__file__).resolve().parent / "data.local" / "git_rewrite.local.json"
+    if not config_file.is_file():
+        return []
+    try:
+        raw = json.loads(config_file.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    entries = raw.get("rules") if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+    rules: List[Tuple[str, str]] = []
+    if isinstance(entries, list):
+        for ent in entries:
+            if isinstance(ent, dict):
+                src_n = _normalize_url_prefix(ent.get("from") or ent.get("ssh") or "")
+                dst_n = _normalize_url_prefix(ent.get("to") or ent.get("http") or "")
+            elif isinstance(ent, str) and "=" in ent:
+                s0, d0 = ent.split("=", 1)
+                src_n, dst_n = _normalize_url_prefix(s0), _normalize_url_prefix(d0)
+            else:
+                continue
+            if src_n and dst_n and src_n != dst_n:
+                rules.append((src_n, dst_n))
+    return rules
+
+
+def format_git_url_rewrites_env(rules: Optional[List[Tuple[str, str]]] = None) -> str:
+    eff = load_git_url_rewrites() if rules is None else rules
+    return ";".join(f"{src}={dst}" for src, dst in eff if src and dst)
+
+
+def rewrite_git_url(url: str, rules: Optional[List[Tuple[str, str]]] = None) -> Tuple[str, bool]:
+    """Apply configured temporary URL prefix rewrites without touching disk .git/config."""
+    u = str(url or "").strip()
+    if not u:
+        return "", False
+    eff = load_git_url_rewrites() if rules is None else rules
+    for src, dst in eff:
+        if u.startswith(src):
+            return dst + u[len(src):], True
+    return u, False
+
+
+def git_rewrite_cli_args(rules: Optional[List[Tuple[str, str]]] = None) -> List[str]:
+    """Build Git 2.25.1 + Git LFS 2.9.2 compatible '-c url.<to>.insteadOf=<from>' CLI args."""
+    eff = load_git_url_rewrites() if rules is None else rules
+    args: List[str] = []
+    for src, dst in eff:
+        args.extend(["-c", f"url.{dst}.insteadOf={src}"])
+    return args
+
+
 def write_git_askpass_script(secret_dir: Path, sdk_user: str, git_user: str, git_password: str) -> Path:
     """Create a GIT_ASKPASS script with burst-rate 401 loop protection.
 
@@ -49,7 +135,7 @@ def write_git_askpass_script(secret_dir: Path, sdk_user: str, git_user: str, git
         "printf '%s\\n' \"$now\" >> \"$TS_FILE\" 2>/dev/null || true\n"
         "recent=$(awk -v cut=$((now - 2)) '$1 >= cut {c++} END {print c+0}' \"$TS_FILE\" 2>/dev/null || echo 0)\n"
         "if [[ \"$recent\" -gt 25 ]]; then\n"
-        "  echo '错误: Git HTTP 认证在短时间内连续被远端拒绝（密码错误或无权限），已中止重试。' >&2\n"
+        "  echo '错误: Git HTTP 认证在短时间内连续被远端拒绝（密码或 Gitea Access Token 错误 / 缺少 repository 权限），已中止重试。' >&2\n"
         "  exit 1\n"
         "fi\n"
         "case \"$1\" in\n"
@@ -437,6 +523,8 @@ def inspect_git_repo(repo_dir: str, user: str) -> Dict[str, Any]:
         "local_user_name": "",
         "local_user_email": "",
         "origin_url": "",
+        "remote_is_http": False,
+        "remote_rewritten_http": False,
         "local_branches": [],
         "remote_only_branches": [],
     }
@@ -486,7 +574,11 @@ def inspect_git_repo(repo_dir: str, user: str) -> Dict[str, Any]:
 
     p_url = run_as_user(user, ["git", "-C", repo_dir, "remote", "get-url", "origin"], timeout=5)
     if p_url.returncode == 0:
-        info["origin_url"] = p_url.stdout.strip()
+        origin_url = p_url.stdout.strip()
+        info["origin_url"] = origin_url
+        eff_url, was_rewritten = rewrite_git_url(origin_url)
+        info["remote_is_http"] = eff_url.startswith(("http://", "https://"))
+        info["remote_rewritten_http"] = bool(was_rewritten and info["remote_is_http"])
 
     # Collect remote refs (refs/remotes/origin/*) sorted by latest committerdate desc
     remote_map: Dict[str, Tuple[str, str, str, int]] = {}
@@ -585,6 +677,10 @@ class Inspector:
         self.profiles_dir = tool_dir / "profiles"
         self.scripts_dir = tool_dir / "scripts"
         self.board_presets_file = tool_dir / "web" / "data.local" / "board_presets.local.json"
+        self.git_rewrite_file = tool_dir / "web" / "data.local" / "git_rewrite.local.json"
+
+    def get_git_url_rewrites(self) -> List[Tuple[str, str]]:
+        return load_git_url_rewrites(self.git_rewrite_file)
 
     def _load_board_presets_raw(self) -> Dict[str, Any]:
         default_data: Dict[str, Any] = {"subnet_prefix": "", "cred_presets": []}
@@ -1340,7 +1436,8 @@ class Inspector:
                 askpass = write_git_askpass_script(secret_dir, sdk_user, git_user, git_password)
                 env_extra["GIT_ASKPASS"] = str(askpass)
 
-            p = run_as_user(sdk_user, ["git", "-C", repo_dir, "fetch", "--prune", "origin"], env_extra=env_extra, timeout=90)
+            rewrite_args = git_rewrite_cli_args(self.get_git_url_rewrites())
+            p = run_as_user(sdk_user, ["git", *rewrite_args, "-C", repo_dir, "fetch", "--prune", "origin"], env_extra=env_extra, timeout=90)
             if p.returncode != 0:
                 err = (p.stderr or p.stdout or "").strip()
                 raise RuntimeError(f"git fetch origin 失败: {err or '认证失败或远端不可达'}")
@@ -1408,8 +1505,9 @@ class Inspector:
                 askpass = write_git_askpass_script(secret_dir, sdk_user, git_user, git_password)
                 env_extra["GIT_ASKPASS"] = str(askpass)
 
+            rewrite_args = git_rewrite_cli_args(self.get_git_url_rewrites())
             p_up = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], timeout=10)
-            git_safe = ["git", "-c", "lfs.activitytimeout=600", "-c", "lfs.concurrenttransfers=1", "-c", "http.postBuffer=524288000", "-C", repo_dir]
+            git_safe = ["git", *rewrite_args, "-c", "lfs.activitytimeout=600", "-c", "lfs.concurrenttransfers=1", "-c", "http.postBuffer=524288000", "-C", repo_dir]
             cmd = (git_safe + ["push"]) if (p_up.returncode == 0 and p_up.stdout.strip()) else (git_safe + ["push", "-u", "origin", "HEAD"])
             p = run_as_user(sdk_user, cmd, env_extra=env_extra, timeout=900)
             if p.returncode != 0:
@@ -1819,14 +1917,16 @@ class Inspector:
         # Put current branch at the top, keep rest sorted by committerdate desc
         branches.sort(key=lambda b: (0 if b["is_current"] else 1))
 
-        # Detect whether origin requires HTTP auth and whether a credential helper is configured
+        # Detect whether origin requires HTTP auth (including SSH remotes temporarily rewritten to Gitea HTTP)
         p_rem = run_as_user(sdk_user, ["git", "-C", repo_dir, "remote", "get-url", "origin"], timeout=5)
         remote_url = p_rem.stdout.strip() if p_rem.returncode == 0 else ""
-        remote_is_http = remote_url.startswith(("http://", "https://"))
+        eff_remote_url, remote_rewritten = rewrite_git_url(remote_url, self.get_git_url_rewrites())
+        remote_is_http = eff_remote_url.startswith(("http://", "https://"))
+        remote_rewritten_http = bool(remote_rewritten and remote_is_http)
         remote_user = ""
         if remote_is_http:
             try:
-                parsed = urllib.parse.urlparse(remote_url)
+                parsed = urllib.parse.urlparse(eff_remote_url)
                 remote_user = urllib.parse.unquote(parsed.username or "")
             except Exception:
                 remote_user = ""
@@ -1840,7 +1940,9 @@ class Inspector:
             "total": len(branches),
             "with_base": with_base,
             "without_base": without_base,
+            "remote_url": remote_url,
             "remote_is_http": remote_is_http,
+            "remote_rewritten_http": remote_rewritten_http,
             "remote_user": remote_user,
             "has_credential_helper": has_credential_helper,
             "lfs_cache": self.inspect_lfs_cache(repo_dir),
@@ -1872,7 +1974,13 @@ class Inspector:
                     pass
         return {"total_bytes": total_bytes, "object_count": count}
 
-    def prune_lfs_cache(self, profile_id: str, user: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def prune_lfs_cache(
+        self,
+        profile_id: str,
+        user: Optional[Dict[str, Any]] = None,
+        git_user: str = "",
+        git_password: str = "",
+    ) -> Dict[str, Any]:
         """Run safe `git lfs prune` (only deletes old local objects already pushed to remote & not needed by HEAD)."""
         prof = self.get_profile(profile_id, user=user)
         if user is not None and not can_operate_repo(prof, user):
@@ -1896,9 +2004,16 @@ class Inspector:
                 "STAGE": "lfs_prune",
             },
         )
+        secret_dir = None
         try:
+            env_extra: Dict[str, str] = {"GIT_TERMINAL_PROMPT": "0"}
+            if git_password:
+                secret_dir = Path(tempfile.mkdtemp(prefix="rk_lfs_prune_", dir="/tmp"))
+                askpass = write_git_askpass_script(secret_dir, sdk_user, git_user, git_password)
+                env_extra["GIT_ASKPASS"] = str(askpass)
+            rewrite_args = git_rewrite_cli_args(self.get_git_url_rewrites())
             before = self.inspect_lfs_cache(repo_dir)
-            p = run_as_user(sdk_user, ["git", "-C", repo_dir, "lfs", "prune"], env_extra={"GIT_TERMINAL_PROMPT": "0"}, timeout=300)
+            p = run_as_user(sdk_user, ["git", *rewrite_args, "-C", repo_dir, "lfs", "prune"], env_extra=env_extra, timeout=300)
             after = self.inspect_lfs_cache(repo_dir)
             if p.returncode != 0:
                 err = (p.stderr or p.stdout or "").strip()
@@ -1912,6 +2027,8 @@ class Inspector:
                 "output": (p.stdout + "\n" + p.stderr).strip(),
             }
         finally:
+            if secret_dir:
+                shutil.rmtree(str(secret_dir), ignore_errors=True)
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)
                 os.close(lock_fd)
@@ -2705,8 +2822,9 @@ class Inspector:
             if not updated.get("is_lfs_pointer"):
                 return {"ok": True, "base_info": updated, "from_cache": True}
 
-            # 2) Not in local cache -> pull from remote
-            p = run_as_user(sdk_user, ["git", "-C", repo_dir, "lfs", "pull", "-I", base_image], env_extra=env_extra, timeout=600)
+            # 2) Not in local cache -> pull from remote (with temporary SSH->HTTP URL rewrite if configured)
+            rewrite_args = git_rewrite_cli_args(self.get_git_url_rewrites())
+            p = run_as_user(sdk_user, ["git", *rewrite_args, "-C", repo_dir, "lfs", "pull", "-I", base_image], env_extra=env_extra, timeout=600)
             if p.returncode != 0:
                 err = (p.stderr or p.stdout or "").strip()
                 raise RuntimeError(f"拉取底座 LFS 失败: {err or '认证失败或网络异常'}")
