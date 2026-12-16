@@ -1030,6 +1030,17 @@ class RequestHandler(BaseHTTPRequestHandler):
                 self._send_json(200, res)
                 return
 
+            m = re.match(r"^/api/profiles/([^/]+)/git-pull$", path)
+            if m:
+                pid = urllib.parse.unquote(m.group(1))
+                body = self._read_json()
+                kind = str(body.get("kind") or "")
+                g_user, g_pass = self._resolve_git_http_auth(user, body.get("git_user"), body.get("git_password"))
+                res = self.ctx.inspector.git_pull(pid, kind, user=user, git_user=g_user, git_password=g_pass)
+                self.ctx.audit.log(user["username"], user["role"], self._client_ip(), "git.pull", {"profile": pid, "kind": kind, "updated": res.get("updated"), "after_sha": res.get("after_sha")})
+                self._send_json(200, res)
+                return
+
             m = re.match(r"^/api/profiles/([^/]+)/git-push$", path)
             if m:
                 pid = urllib.parse.unquote(m.group(1))

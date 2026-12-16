@@ -1352,10 +1352,12 @@
       $('wiz-repo-subj').textContent = '';
       $('btn-pick-kernel-branch').disabled = true;
       $('btn-fetch-kernel').disabled = true;
+      $('btn-pull-kernel').disabled = true;
       $('btn-push-kernel').disabled = true;
       $('btn-new-branch-kernel').disabled = true;
       $('btn-pick-repo-branch').disabled = true;
       $('btn-fetch-repo').disabled = true;
+      $('btn-pull-repo').disabled = true;
       $('btn-push-repo').disabled = true;
       $('btn-new-branch-repo').disabled = true;
       setWizardStep(1);
@@ -1775,6 +1777,7 @@
         setAheadBadge($('wiz-kernel-ahead'), kg);
         $('btn-pick-kernel-branch').disabled = false;
         $('btn-fetch-kernel').disabled = false;
+        $('btn-pull-kernel').disabled = false;
         $('btn-push-kernel').disabled = false;
         $('btn-new-branch-kernel').disabled = false;
       } else {
@@ -1784,6 +1787,7 @@
         $('wiz-kernel-ahead').className = 'badge hidden';
         $('btn-pick-kernel-branch').disabled = true;
         $('btn-fetch-kernel').disabled = true;
+        $('btn-pull-kernel').disabled = true;
         $('btn-push-kernel').disabled = true;
         $('btn-new-branch-kernel').disabled = true;
       }
@@ -1804,6 +1808,7 @@
         setAheadBadge($('wiz-repo-ahead'), rg);
         $('btn-pick-repo-branch').disabled = false;
         $('btn-fetch-repo').disabled = false;
+        $('btn-pull-repo').disabled = false;
         $('btn-push-repo').disabled = false;
         $('btn-new-branch-repo').disabled = false;
       } else {
@@ -1813,6 +1818,7 @@
         $('wiz-repo-ahead').className = 'badge hidden';
         $('btn-pick-repo-branch').disabled = true;
         $('btn-fetch-repo').disabled = true;
+        $('btn-pull-repo').disabled = true;
         $('btn-push-repo').disabled = true;
         $('btn-new-branch-repo').disabled = true;
       }
@@ -1957,26 +1963,26 @@
   async function doGitFetch(kind) {
     const pid = $('wiz-profile').value;
     if (!pid) return;
-    showToast(`正在拉取 ${kind === 'kernel' ? 'SDK Kernel' : 'ROOTFS 数据仓'} origin 远端更新...`);
+    showToast(`正在获取 ${kind === 'kernel' ? 'SDK Kernel' : 'ROOTFS 数据仓'} origin 远端状态...`);
     try {
       await api(`/api/profiles/${encodeURIComponent(pid)}/git-fetch`, {
         method: 'POST',
         body: { kind },
       });
-      showToast('已拉取远端最新分支信息');
+      showToast('已获取远端最新分支信息');
       await loadWizardProfileDetail(pid);
     } catch (err) {
-      if (confirm(`免密拉取远端失败：\n${err.message}\n\n是否临时输入 HTTPS 密码重试本次拉取？（密码仅内存生效绝不保存）`)) {
+      if (confirm(`免密获取远端失败：\n${err.message}\n\n是否临时输入 HTTPS 凭据 / Gitea Token 重试？（仅内存生效绝不保存）`)) {
         const gUser = prompt('请输入 Git 用户名（留空按个人偏好或 URL 默认）：', (state.user && state.user.preferences && state.user.preferences.git_push_user) || '');
         if (gUser === null) return;
-        const gPass = prompt('请输入 Git 密码 / Token：');
+        const gPass = prompt('请输入 Git 密码 / Gitea Token：');
         if (!gPass) return;
         try {
           await api(`/api/profiles/${encodeURIComponent(pid)}/git-fetch`, {
             method: 'POST',
             body: { kind, git_user: gUser.trim(), git_password: gPass },
           });
-          showToast('已通过凭据拉取远端最新分支信息');
+          showToast('已通过凭据获取远端最新分支信息');
           await loadWizardProfileDetail(pid);
         } catch (err2) {
           showToast(err2.message, 'err');
@@ -1984,8 +1990,55 @@
       }
     }
   }
-  $('btn-fetch-kernel').addEventListener('click', () => withBusyButton($('btn-fetch-kernel'), '拉取中...', () => doGitFetch('kernel')));
-  $('btn-fetch-repo').addEventListener('click', () => withBusyButton($('btn-fetch-repo'), '拉取中...', () => doGitFetch('repo')));
+  $('btn-fetch-kernel').addEventListener('click', () => withBusyButton($('btn-fetch-kernel'), '获取中...', () => doGitFetch('kernel')));
+  $('btn-fetch-repo').addEventListener('click', () => withBusyButton($('btn-fetch-repo'), '获取中...', () => doGitFetch('repo')));
+
+  async function doGitPull(kind) {
+    const pid = $('wiz-profile').value;
+    if (!pid) return;
+    const label = kind === 'kernel' ? 'SDK Kernel' : 'ROOTFS 数据仓';
+    showToast(`正在快进拉取 ${label} (git pull --ff-only)...`);
+    const showPullOk = (res) => {
+      if (res && res.updated) {
+        showToast(`${label} 已快进同步：${res.before_sha} → ${res.after_sha}`);
+      } else {
+        showToast(`${label} 当前分支已是最新`);
+      }
+    };
+    try {
+      const res = await api(`/api/profiles/${encodeURIComponent(pid)}/git-pull`, {
+        method: 'POST',
+        body: { kind },
+      });
+      showPullOk(res);
+      await loadWizardProfileDetail(pid);
+    } catch (err) {
+      const msg = String(err.message || '');
+      const isConflict = /无法安全快进合并|分离头指针|conflict|fast-forward|divergent|overwritten/i.test(msg);
+      if (isConflict) {
+        showToast(msg, 'err');
+        return;
+      }
+      if (confirm(`快进拉取失败：\n${msg}\n\n是否临时输入 HTTPS 凭据 / Gitea Token 重试？（仅内存生效绝不保存）`)) {
+        const gUser = prompt('请输入 Git 用户名（留空按个人偏好或 URL 默认）：', (state.user && state.user.preferences && state.user.preferences.git_push_user) || '');
+        if (gUser === null) return;
+        const gPass = prompt('请输入 Git 密码 / Gitea Token：');
+        if (!gPass) return;
+        try {
+          const res2 = await api(`/api/profiles/${encodeURIComponent(pid)}/git-pull`, {
+            method: 'POST',
+            body: { kind, git_user: gUser.trim(), git_password: gPass },
+          });
+          showPullOk(res2);
+          await loadWizardProfileDetail(pid);
+        } catch (err2) {
+          showToast(err2.message, 'err');
+        }
+      }
+    }
+  }
+  $('btn-pull-kernel').addEventListener('click', () => withBusyButton($('btn-pull-kernel'), '拉取中...', () => doGitPull('kernel')));
+  $('btn-pull-repo').addEventListener('click', () => withBusyButton($('btn-pull-repo'), '拉取中...', () => doGitPull('repo')));
 
   async function doGitPush(kind) {
     const pid = $('wiz-profile').value;

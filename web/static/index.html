@@ -230,7 +230,8 @@
                         <div class="inline-action" style="gap:4px;flex-wrap:wrap">
                           <span id="wiz-kernel-ahead" class="badge badge-info hidden"></span>
                           <span id="wiz-kernel-dirty" class="badge hidden" title="点击查看未提交文件明细" style="cursor:pointer"></span>
-                          <button type="button" id="btn-fetch-kernel" class="btn btn-ghost btn-xs">拉取</button>
+                          <button type="button" id="btn-fetch-kernel" class="btn btn-ghost btn-xs" title="仅 git fetch 刷新远端分支状态，不改动本地代码">获取</button>
+                          <button type="button" id="btn-pull-kernel" class="btn btn-ghost btn-xs" title="执行安全快进合并 (git pull --ff-only)，同步远端最新提交；有冲突时自动中止">拉取</button>
                           <button type="button" id="btn-push-kernel" class="btn btn-ghost btn-xs">推送</button>
                           <button type="button" id="btn-new-branch-kernel" class="btn btn-ghost btn-xs">+ 分支</button>
                         </div>
@@ -251,7 +252,8 @@
                         <div class="inline-action" style="gap:4px;flex-wrap:wrap">
                           <span id="wiz-repo-ahead" class="badge badge-info hidden"></span>
                           <span id="wiz-repo-dirty" class="badge hidden" title="点击查看未提交文件明细" style="cursor:pointer"></span>
-                          <button type="button" id="btn-fetch-repo" class="btn btn-ghost btn-xs">拉取</button>
+                          <button type="button" id="btn-fetch-repo" class="btn btn-ghost btn-xs" title="仅 git fetch 刷新远端分支状态，不改动本地代码">获取</button>
+                          <button type="button" id="btn-pull-repo" class="btn btn-ghost btn-xs" title="执行安全快进合并 (git pull --ff-only)，仅同步代码与 LFS 指针不下载大文件；有冲突时自动中止">拉取</button>
                           <button type="button" id="btn-push-repo" class="btn btn-ghost btn-xs">推送</button>
                           <button type="button" id="btn-new-branch-repo" class="btn btn-ghost btn-xs">+ 分支</button>
                         </div>

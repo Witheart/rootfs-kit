@@ -1457,6 +1457,100 @@ class Inspector:
                 except Exception:
                     pass
 
+    def git_pull(
+        self,
+        profile_id: str,
+        kind: str,
+        user: Optional[Dict[str, Any]] = None,
+        git_user: str = "",
+        git_password: str = "",
+    ) -> Dict[str, Any]:
+        """Safe fast-forward pull (`git pull --ff-only`) so dirty/diverged trees are never mangled."""
+        if kind not in ("kernel", "repo"):
+            raise ValueError("kind 必须为 kernel 或 repo")
+        prof = self.get_profile(profile_id, user=user)
+        sdk_user = prof["SDK_USER"]
+        actor = (user.get("username") if user else "") or sdk_user
+        if kind == "kernel":
+            repo_dir = prof.get("SDK_KERNEL_GIT_DIR", "")
+            lock_kind, lock_target = "sdk", prof.get("SDK_DIR", "")
+        else:
+            repo_dir = prof.get("ROOTFS_REPO", "")
+            lock_kind, lock_target = "repo", repo_dir
+        if not repo_dir or not os.path.isdir(repo_dir):
+            raise FileNotFoundError(f"仓库目录不存在: {repo_dir}")
+
+        lock_fd = -1
+        secret_dir = None
+        if lock_target:
+            lock_fd, _ = _acquire_brief_lock(
+                lock_kind,
+                lock_target,
+                {
+                    "PID": str(os.getpid()),
+                    "USER": actor,
+                    "PROFILE": prof["PROFILE_NAME"],
+                    "PROFILE_KEY": prof["profile_safe"],
+                    "SDK_DIR": prof.get("SDK_DIR", ""),
+                    "REPO_DIR": prof.get("ROOTFS_REPO", ""),
+                    "STARTED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
+                    "STAGE": f"git_pull_{kind}",
+                },
+            )
+        try:
+            p_br = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "HEAD"], timeout=10)
+            cur_branch = (p_br.stdout or "").strip()
+            if p_br.returncode != 0 or not cur_branch or cur_branch == "HEAD":
+                raise RuntimeError("当前处于分离头指针（detached HEAD）状态，请先切换到具体分支后再拉取。")
+
+            p_before = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], timeout=10)
+            before_sha = (p_before.stdout or "").strip()
+
+            p_up = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], timeout=10)
+            has_upstream = (p_up.returncode == 0 and bool((p_up.stdout or "").strip()))
+
+            env_extra: Dict[str, str] = {"GIT_TERMINAL_PROMPT": "0"}
+            if kind == "repo":
+                env_extra["GIT_LFS_SKIP_SMUDGE"] = "1"
+            if git_password:
+                secret_dir = Path(tempfile.mkdtemp(prefix="rk_pull_sec_", dir="/tmp"))
+                askpass = write_git_askpass_script(secret_dir, sdk_user, git_user, git_password)
+                env_extra["GIT_ASKPASS"] = str(askpass)
+
+            rewrite_args = git_rewrite_cli_args(self.get_git_url_rewrites())
+            pull_cmd = ["git", *rewrite_args, "-C", repo_dir, "pull", "--ff-only"]
+            if not has_upstream:
+                pull_cmd.extend(["origin", cur_branch])
+
+            p = run_as_user(sdk_user, pull_cmd, env_extra=env_extra, timeout=120)
+            if p.returncode != 0:
+                err = (p.stderr or p.stdout or "").strip()
+                if any(k in err.lower() for k in ("not possible to fast-forward", "divergent branches", "would be overwritten", "local changes")):
+                    raise RuntimeError(f"无法安全快进合并（存在本地改动冲突或分支分叉，已中止，请到终端处理）：{err}")
+                raise RuntimeError(f"git pull --ff-only 失败: {err or '认证失败或远端不可达'}")
+
+            p_after = run_as_user(sdk_user, ["git", "-C", repo_dir, "rev-parse", "--short", "HEAD"], timeout=10)
+            after_sha = (p_after.stdout or "").strip()
+            return {
+                "ok": True,
+                "kind": kind,
+                "branch": cur_branch,
+                "before_sha": before_sha,
+                "after_sha": after_sha,
+                "updated": bool(before_sha and after_sha and before_sha != after_sha),
+                "output": (p.stdout + "\n" + p.stderr).strip(),
+                "git": inspect_git_repo(repo_dir, sdk_user),
+            }
+        finally:
+            if secret_dir:
+                shutil.rmtree(str(secret_dir), ignore_errors=True)
+            if lock_fd >= 0:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    os.close(lock_fd)
+                except Exception:
+                    pass
+
     def git_push(
         self,
         profile_id: str,
