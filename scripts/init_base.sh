@@ -15,6 +15,8 @@ TOOL_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 # shellcheck source=lib_lock.sh
 source "${SCRIPT_DIR}/lib_lock.sh"
+# shellcheck source=lib_lfs.sh
+source "${SCRIPT_DIR}/lib_lfs.sh"
 
 PROFILE_FILE=""
 REPO_DIR=""
@@ -200,11 +202,7 @@ esc_q() {
 }
 
 git_askpass_prefix() {
-    if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then
-        printf 'GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=%s ' "$(esc_q "$ROOTFS_KIT_GIT_ASKPASS")"
-    else
-        printf 'GIT_TERMINAL_PROMPT=0 '
-    fi
+    rk_git_askpass_env_str
 }
 
 WORK_TMP=""
@@ -392,15 +390,16 @@ else
         if [[ $NEED_FETCH -eq 1 ]]; then
             echo "  正在从 origin 仅拉取该提交的指定 LFS 文件: ${SOURCE_FILE} ..."
             ASK_PFX="$(git_askpass_prefix)"
-            if ! run_as_sdk_user "${ASK_PFX}git -C $(esc_q "$REPO_DIR") lfs fetch origin $(esc_q "$FULL_SHA") -I $(esc_q "$SOURCE_FILE")"; then
+            RW_ARGS="$(rk_git_rewrite_args_str)"
+            if ! run_as_sdk_user "${ASK_PFX}git ${RW_ARGS}-C $(esc_q "$REPO_DIR") lfs fetch origin $(esc_q "$FULL_SHA") -I $(esc_q "$SOURCE_FILE")"; then
                 echo ""
-                echo "错误: git lfs fetch 拉取失败！若远端需要 HTTP 认证，请在界面中填写 Git 用户名与密码后重试。" >&2
+                echo "错误: git lfs fetch 拉取失败！若远端需要 HTTP/Gitea Token 认证，请在界面中填写 Git 用户名与访问令牌（或密码）后重试。" >&2
                 exit 1
             fi
             echo ""
             if [[ ! -f "$LFS_OBJ_PATH" ]]; then
                 echo "  尝试按提交引用补充拉取 LFS 对象..."
-                run_as_sdk_user "${ASK_PFX}git -C $(esc_q "$REPO_DIR") lfs fetch origin $(esc_q "$FULL_SHA")"
+                run_as_sdk_user "${ASK_PFX}git ${RW_ARGS}-C $(esc_q "$REPO_DIR") lfs fetch origin $(esc_q "$FULL_SHA")"
             fi
             [[ -f "$LFS_OBJ_PATH" ]] || { echo "错误: LFS 拉取后仍未找到对象文件: $LFS_OBJ_PATH" >&2; exit 1; }
         fi
@@ -666,8 +665,9 @@ if [[ $AUTO_PUSH -eq 1 ]]; then
     echo "[6/6] 推送分支与 Git LFS 底座对象到远端 origin"
     echo "============================================================"
     ASK_PFX="$(git_askpass_prefix)"
+    RW_ARGS="$(rk_git_rewrite_args_str)"
     UPSTREAM_REF="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null || true")"
-    GIT_PUSH_SAFE="git -c lfs.activitytimeout=600 -c lfs.concurrenttransfers=1 -c http.postBuffer=524288000"
+    GIT_PUSH_SAFE="git ${RW_ARGS}-c lfs.activitytimeout=600 -c lfs.concurrenttransfers=1 -c http.postBuffer=524288000"
     if [[ -n "$UPSTREAM_REF" ]]; then
         run_as_sdk_user "${ASK_PFX}${GIT_PUSH_SAFE} -C $(esc_q "$REPO_DIR") push"
     else

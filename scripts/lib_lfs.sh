@@ -1,5 +1,46 @@
 #!/bin/bash
-# Shared Git LFS pointer detection and on-demand materialization helper for rootfs-kit.
+# Shared Git LFS pointer detection, on-demand materialization, and temporary
+# SSH->HTTP URL rewrite helpers for rootfs-kit (Git 2.25.1 + Git LFS 2.9.2 compatible).
+
+# Build shell-escaped Git '-c url.<to>.insteadOf=<from>' args from ROOTFS_KIT_GIT_URL_REWRITES.
+# Outputs nothing when unset/empty so manual CLI runs keep using disk SSH remotes as-is.
+rk_git_rewrite_args_str() {
+    local spec="${ROOTFS_KIT_GIT_URL_REWRITES:-}"
+    [[ -n "$spec" ]] || return 0
+    local out="" entry src dst esc_kv
+    local -a items=()
+    spec="${spec//$'\r'/}"
+    spec="${spec//$'\n'/;}"
+    IFS=';' read -r -a items <<< "$spec"
+    for entry in "${items[@]}"; do
+        entry="${entry#"${entry%%[![:space:]]*}"}"
+        entry="${entry%"${entry##*[![:space:]]}"}"
+        [[ -n "$entry" && "$entry" == *"="* ]] || continue
+        src="${entry%%=*}"
+        dst="${entry#*=}"
+        src="${src#"${src%%[![:space:]]*}"}"
+        src="${src%"${src##*[![:space:]]}"}"
+        dst="${dst#"${dst%%[![:space:]]*}"}"
+        dst="${dst%"${dst##*[![:space:]]}"}"
+        [[ -n "$src" && -n "$dst" && "$src" != "$dst" ]] || continue
+        [[ "$src" == *"://"* && "$src" != */ ]] && src="${src}/"
+        [[ "$dst" == *"://"* && "$dst" != */ ]] && dst="${dst}/"
+        printf -v esc_kv '%q' "url.${dst}.insteadOf=${src}"
+        out+="-c ${esc_kv} "
+    done
+    printf '%s' "$out"
+}
+
+# Build shell-escaped 'GIT_TERMINAL_PROMPT=0 [GIT_ASKPASS=... ]' prefix.
+rk_git_askpass_env_str() {
+    local out="GIT_TERMINAL_PROMPT=0 "
+    if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then
+        local esc_ask=""
+        printf -v esc_ask '%q' "$ROOTFS_KIT_GIT_ASKPASS"
+        out+="GIT_ASKPASS=${esc_ask} "
+    fi
+    printf '%s' "$out"
+}
 
 rk_is_lfs_pointer() {
     local f="$1"
@@ -52,15 +93,13 @@ rk_ensure_lfs_file() {
     }
 
     echo "检测到底座/资源为 Git LFS 指针，正在按需还原真实文件: ${rel_path} ..."
-    local esc_repo esc_rel ask_pfx cmd_checkout cmd_pull
+    local esc_repo esc_rel ask_pfx rw_args cmd_checkout cmd_pull
     esc_repo="$(printf '%q' "$abs_repo")"
     esc_rel="$(printf '%q' "$rel_path")"
-    ask_pfx="GIT_TERMINAL_PROMPT=0 "
-    if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then
-        ask_pfx+="GIT_ASKPASS=$(printf '%q' "$ROOTFS_KIT_GIT_ASKPASS") "
-    fi
+    ask_pfx="$(rk_git_askpass_env_str)"
+    rw_args="$(rk_git_rewrite_args_str)"
     cmd_checkout="git -C ${esc_repo} lfs checkout -- ${esc_rel}"
-    cmd_pull="${ask_pfx}git -C ${esc_repo} lfs pull -I ${esc_rel}"
+    cmd_pull="${ask_pfx}git ${rw_args}-C ${esc_repo} lfs pull -I ${esc_rel}"
 
     # 1) Try local LFS cache first (instant, offline, no credentials needed)
     _rk_lfs_run_as "$run_user" "$cmd_checkout" >/dev/null 2>&1 || true

@@ -9,6 +9,8 @@ source "${SCRIPT_DIR}/lib_ui.sh"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib_lock.sh"
 # shellcheck disable=SC1091
+source "${SCRIPT_DIR}/lib_lfs.sh"
+# shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib_ssh.sh"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/lib_ko.sh"
@@ -612,22 +614,19 @@ preflight_git_repo() {
     fi
 
     if [[ $AUTO_PUSH -eq 1 || "$mode" == "warn" ]]; then
-        local askpass_env="GIT_TERMINAL_PROMPT=0"
-        if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then
-            local esc_askpass=""
-            printf -v esc_askpass '%q' "${ROOTFS_KIT_GIT_ASKPASS}"
-            askpass_env="GIT_ASKPASS=${esc_askpass} GIT_TERMINAL_PROMPT=0"
-        fi
+        local askpass_env rw_args
+        askpass_env="$(rk_git_askpass_env_str)"
+        rw_args="$(rk_git_rewrite_args_str)"
         if run_as_sdk_user "git -C '$REPO_DIR' remote get-url origin >/dev/null 2>&1"; then
-            if run_as_sdk_user "${askpass_env} git -C '$REPO_DIR' ls-remote --heads origin >/dev/null 2>&1"; then
+            if run_as_sdk_user "${askpass_env}git ${rw_args}-C '$REPO_DIR' ls-remote --heads origin >/dev/null 2>&1"; then
                 [[ "$mode" == "warn" ]] && ui_ok "Git 远端 origin 非交互认证连通正常"
             else
                 if [[ $AUTO_PUSH -eq 1 && "$mode" == "strict" ]]; then
                     ui_err "Git 远端 origin 非交互认证失败，无法执行 --auto-push！"
-                    echo "  请先以 ${SDK_USER} 用户配置免密凭据 (git config --global credential.helper store 或 SSH Key)，或去掉 --auto-push。" >&2
+                    echo "  请先在 Web 个人设置中保存 Gitea 访问令牌（或以 ${SDK_USER} 配置免密凭据/SSH Key），或去掉 --auto-push。" >&2
                     failed=1
                 elif [[ "$mode" == "warn" ]]; then
-                    ui_warn "Git 远端 origin 当前无法非交互免密访问（若要使用 --auto-push 请先配置凭据）"
+                    ui_warn "Git 远端 origin 当前无法非交互免密访问（若要使用 --auto-push 请先配置凭据或 Gitea Token）"
                 fi
             fi
         elif [[ $AUTO_PUSH -eq 1 && "$mode" == "strict" ]]; then
@@ -1870,7 +1869,9 @@ else
         echo "[Step 2] 正在创建临时只读工作树检出历史版本 ${GIT_REF} (不改动原数据仓工作区)..."
         run_as_sdk_user "GIT_LFS_SKIP_SMUDGE=1 git -C '$REPO_DIR' worktree add --detach '$GIT_REF_WORKTREE' '$GIT_REF'"
         if command -v git-lfs >/dev/null 2>&1 && [[ -d "${GIT_REF_WORKTREE}/overlay" ]]; then
-            run_as_sdk_user "cd '$GIT_REF_WORKTREE' && git lfs pull -I 'overlay/**' >/dev/null 2>&1 || true"
+            LFS_PULL_ENV="$(rk_git_askpass_env_str)"
+            LFS_PULL_RW="$(rk_git_rewrite_args_str)"
+            run_as_sdk_user "cd '$GIT_REF_WORKTREE' && ${LFS_PULL_ENV}git ${LFS_PULL_RW}lfs pull -I 'overlay/**' >/dev/null 2>&1 || true"
         fi
         EFFECTIVE_REPO="$GIT_REF_WORKTREE"
         # Reset inherited HEAD base.conf variables so older legacy commits are evaluated accurately
@@ -2146,14 +2147,10 @@ if [[ $AUTO_COMMIT -eq 1 && $AUTO_PUSH -eq 1 ]]; then
     rk_update_lock_stage "git_push"
     rk_timer_start "推送到远端 origin"
     echo "[Step 9] 推送数据仓分支与 Git LFS 对象到 origin (以 ${SDK_USER})..."
-    PUSH_ENV="GIT_TERMINAL_PROMPT=0"
-    if [[ -n "${ROOTFS_KIT_GIT_ASKPASS:-}" && -x "${ROOTFS_KIT_GIT_ASKPASS}" ]]; then
-        ESC_PUSH_ASKPASS=""
-        printf -v ESC_PUSH_ASKPASS '%q' "${ROOTFS_KIT_GIT_ASKPASS}"
-        PUSH_ENV="GIT_ASKPASS=${ESC_PUSH_ASKPASS} GIT_TERMINAL_PROMPT=0"
-    fi
-    GIT_PUSH_SAFE="git -c lfs.activitytimeout=600 -c lfs.concurrenttransfers=1 -c http.postBuffer=524288000"
-    run_as_sdk_user "cd '$REPO_DIR' && if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then ${PUSH_ENV} ${GIT_PUSH_SAFE} push; else ${PUSH_ENV} ${GIT_PUSH_SAFE} push -u origin HEAD; fi"
+    PUSH_ENV="$(rk_git_askpass_env_str)"
+    PUSH_RW="$(rk_git_rewrite_args_str)"
+    GIT_PUSH_SAFE="git ${PUSH_RW}-c lfs.activitytimeout=600 -c lfs.concurrenttransfers=1 -c http.postBuffer=524288000"
+    run_as_sdk_user "cd '$REPO_DIR' && if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then ${PUSH_ENV}${GIT_PUSH_SAFE} push; else ${PUSH_ENV}${GIT_PUSH_SAFE} push -u origin HEAD; fi"
     rk_timer_end
 fi
 
