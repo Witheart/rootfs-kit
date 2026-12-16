@@ -55,6 +55,7 @@ BACKUP_EXISTING=0
 COMPRESS_MODE="none"
 LEGACY_EXT4=0
 SKIP_VERIFY=0
+SKIP_APT_CHECK=0
 DRY_RUN=0
 
 show_help() {
@@ -82,6 +83,7 @@ show_help() {
   --no-commit               仅提取差异回数据仓 overlay/ 与 meta/，显式跳过自动 git commit
   --fast-extract            差异提取启用快速模式 (跳过同大小且同 mtime 文件；注意：可能漏掉 Debian 同时间戳补丁包，默认关闭)
   --no-board-clean          保留原始目录状态，不执行对齐 hw_export_rootfs 的目录清理
+  --skip-apt-check          跳过板端直拉前的 dpkg --audit 与 apt-get check 软件包健康检查
   --nm-policy <ask|keep|clean>    检测到 NetworkManager 配置时的策略 (默认: ask 提示选择)
   --trash-policy <ask|keep|clean> 检测到用户垃圾桶非空时的策略 (默认: ask 提示选择)
   --clean-nm / --keep-nm          --nm-policy clean / keep 的简写
@@ -297,6 +299,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --skip-verify)
             SKIP_VERIFY=1
+            shift
+            ;;
+        --skip-apt-check)
+            SKIP_APT_CHECK=1
             shift
             ;;
         --dry-run)
@@ -1808,12 +1814,69 @@ STAGE_DIR="${WORK_RUN}/stage"
 mkdir -p "$STAGE_DIR"
 BOARD_KERNEL_RELEASE=""
 
+check_board_apt_health() {
+    echo "  正在校验板端 APT / dpkg 软件包状态 (dpkg --audit & apt-get check)..."
+    local failed=0
+
+    if rk_ssh_exec "command -v dpkg >/dev/null 2>&1"; then
+        local audit_out="" audit_rc=0
+        set +e
+        audit_out="$(rk_ssh_exec "LC_ALL=C dpkg --audit 2>&1")"
+        audit_rc=$?
+        set -e
+        if [[ $audit_rc -ne 0 || -n "${audit_out//[$' \t\r\n']/}" ]]; then
+            ui_err "板端 dpkg --audit 校验失败（存在半安装、未配置或损坏的软件包，exit=${audit_rc}）！"
+            if [[ -n "$audit_out" ]]; then
+                echo "------ dpkg --audit 输出 ------" >&2
+                printf '%s\n' "$audit_out" >&2
+                echo "-------------------------------" >&2
+            fi
+            failed=1
+        fi
+    fi
+
+    if rk_ssh_exec "command -v apt-get >/dev/null 2>&1"; then
+        local apt_out="" apt_rc=0
+        set +e
+        apt_out="$(rk_ssh_exec "LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get check 2>&1")"
+        apt_rc=$?
+        set -e
+        if [[ $apt_rc -ne 0 ]] || printf '%s\n' "$apt_out" | grep -qE '^E:'; then
+            ui_err "板端 apt-get check 校验失败（存在依赖断层、损坏包或 dpkg 锁占用，exit=${apt_rc}）！"
+            if [[ -n "$apt_out" ]]; then
+                echo "------ apt-get check 输出 ------" >&2
+                printf '%s\n' "$apt_out" >&2
+                echo "--------------------------------" >&2
+            fi
+            failed=1
+        elif printf '%s\n' "$apt_out" | grep -qE '^W:'; then
+            ui_warn "板端 apt-get check 通过但存在警告:"
+            printf '%s\n' "$apt_out" | grep -E '^W:' || true
+        fi
+    fi
+
+    if [[ $failed -ne 0 ]]; then
+        echo "" >&2
+        echo "已中止拉取与打包，避免将损坏的软件包状态打包进镜像！" >&2
+        echo "请先登录板端 (${BOARD_HOST}) 修复后再重新打包，例如执行:" >&2
+        echo "  sudo dpkg --configure -a && sudo apt-get -f install && sudo apt-get check && dpkg --audit" >&2
+        exit 1
+    fi
+    ui_ok "板端 APT / dpkg 健康检查通过（dpkg --audit 无输出，apt-get check 正常）"
+}
+
 if [[ -n "$BOARD_HOST" ]]; then
     rk_update_lock_stage "rsync_board"
     rk_timer_start "板端同步与清理"
     echo "[Step 2] 直连板端 ${BOARD_HOST} 同步根文件系统..."
     rk_ssh_open "$BOARD_HOST" "${WORK_RUN}/ssh" "$BOARD_SSH_OPTS" 1 "$BOARD_PASS_FILE"
     BOARD_KERNEL_RELEASE="$(rk_ssh_exec "uname -r" 2>/dev/null | tr -d '\r\n' || true)"
+
+    if [[ $SKIP_APT_CHECK -eq 0 ]]; then
+        check_board_apt_health
+    else
+        ui_warn "已按 --skip-apt-check 跳过板端 APT / dpkg 健康检查"
+    fi
 
     SDK_CACHE_TAG="standalone"
     if [[ -n "$SDK_DIR" ]]; then
