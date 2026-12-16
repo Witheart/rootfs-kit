@@ -5062,6 +5062,8 @@
     userEditedName: false,
     md5Cache: {},        // filename -> md5 hex
     browseSeq: 0,
+    rootfsTitle: 'Rootfs 修改',
+    rootfsIsRefMode: false,
   };
 
   function spShowError(msg) {
@@ -5115,9 +5117,49 @@
     return (fobj && fobj.md5) || '';
   }
 
+  function spBuildGitRestoreRefLine(archive) {
+    const br = String((archive && archive.repo_branch) || '').replace(/\s*\(回溯\)\s*$/, '').trim();
+    const sha = String((archive && archive.repo_commit) || '').trim();
+    if (br && br !== 'none' && sha && sha !== 'none') return `沿用现有版本：${br} @ ${sha}`;
+    if (br && br !== 'none') return `沿用现有版本：${br}`;
+    if (sha && sha !== 'none') return `沿用现有版本：${sha}`;
+    return '沿用现有版本（Git 离线还原）';
+  }
+
+  function spApplyRootfsNotesMode(useVersionRef) {
+    const archive = spState.archive || {};
+    const isGitRestore = archive.source_mode === 'from-git';
+    const hasCommitMsg = Boolean((archive.commit_message || '').trim());
+    const toggleBtn = $('sp-rootfs-toggle-mode-btn');
+    const labelEl = $('sp-rootfs-label');
+
+    spState.rootfsIsRefMode = Boolean(useVersionRef);
+    if (spState.rootfsIsRefMode) {
+      spState.rootfsTitle = 'Rootfs 版本';
+      if (labelEl) labelEl.textContent = 'Rootfs 版本（Git 离线还原，默认写沿用版本）';
+      $('sp-rootfs-notes').value = spBuildGitRestoreRefLine(archive);
+      if (toggleBtn) {
+        toggleBtn.textContent = '填入原提交说明';
+        toggleBtn.classList.toggle('hidden', !hasCommitMsg);
+      }
+    } else {
+      spState.rootfsTitle = 'Rootfs 修改';
+      if (labelEl) labelEl.textContent = isGitRestore
+        ? 'Rootfs 侧修改（已填入所还原版本的原提交说明）'
+        : 'Rootfs 侧修改（默认预填归档 commit 说明）';
+      $('sp-rootfs-notes').value = archive.commit_message || '';
+      if (toggleBtn) {
+        toggleBtn.textContent = '恢复为版本引用';
+        toggleBtn.classList.toggle('hidden', !isGitRestore);
+      }
+    }
+    spRenderChangelogPreview();
+  }
+
   function spBuildChangelogPreviewText() {
     const k = ($('sp-kernel-notes').value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
     const r = ($('sp-rootfs-notes').value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+    const rTitle = spState.rootfsTitle || 'Rootfs 修改';
     const incMd5 = $('sp-include-md5').checked;
     const remoteName = $('sp-remote-name').value.trim();
     const md5Val = spGetCurrentSourceMd5();
@@ -5126,7 +5168,7 @@
       blocks.push(`【Kernel 修改】\n${k}`);
     }
     if (r) {
-      blocks.push(`【Rootfs 修改】\n${r}`);
+      blocks.push(`【${rTitle}】\n${r}`);
     }
     if (incMd5) {
       const md5Display = md5Val || '(发布时将自动计算并写入该镜像的 MD5)';
@@ -5505,10 +5547,13 @@
     $('sp-next-btn').classList.toggle('hidden', s === 4);
     $('sp-submit-btn').classList.toggle('hidden', s !== 4);
 
+    const isGitRestore = Boolean(spState.archive && spState.archive.source_mode === 'from-git');
     const hintMap = {
       1: '步骤 1/4：支持粘贴 Windows 路径或浏览/新建目录',
       2: '步骤 2/4：已参考同级目录镜像命名，可修改日期或自定义',
-      3: '步骤 3/4：Kernel 可留空，Rootfs 已预填本次归档提交说明',
+      3: isGitRestore
+        ? '步骤 3/4：当前归档为 Git 离线还原，Rootfs 已预填沿用版本（可按需切回原提交说明）'
+        : '步骤 3/4：Kernel 可留空，Rootfs 已预填本次归档提交说明',
       4: '步骤 4/4：确认无误后将在后台上传，完成后自动强提醒',
     };
     $('sp-footer-hint').textContent = hintMap[s] || '';
@@ -5592,8 +5637,7 @@
       ? `来源分支: ${archive.repo_branch}${archive.repo_commit ? ` @ ${archive.repo_commit}` : ''}`
       : '（来源于当前归档提交说明）';
     $('sp-kernel-notes').value = '';
-    $('sp-rootfs-notes').value = archive.commit_message || '';
-    spRenderChangelogPreview();
+    spApplyRootfsNotesMode(archive.source_mode === 'from-git');
 
     $('smb-publish-modal').classList.remove('hidden');
     await spSetStep(1);
@@ -5671,6 +5715,9 @@
     spState.userEditedName = true;
     spCheckConflicts();
   });
+  $('sp-rootfs-toggle-mode-btn').addEventListener('click', () => {
+    spApplyRootfsNotesMode(!spState.rootfsIsRefMode);
+  });
   ['sp-include-changelog', 'sp-include-md5', 'sp-changelog-name', 'sp-kernel-notes', 'sp-rootfs-notes', 'sp-source-file'].forEach((id) => {
     $(id).addEventListener('input', spRenderChangelogPreview);
     $(id).addEventListener('change', spRenderChangelogPreview);
@@ -5725,6 +5772,7 @@
           changelog_filename: ($('sp-changelog-name').value || '更新日志.txt').trim() || '更新日志.txt',
           kernel_notes: $('sp-kernel-notes').value,
           rootfs_notes: $('sp-rootfs-notes').value,
+          rootfs_title: spState.rootfsTitle || 'Rootfs 修改',
           overwrite: $('sp-overwrite').checked,
         },
       });

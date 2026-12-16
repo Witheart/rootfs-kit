@@ -1127,6 +1127,7 @@ class JobManager:
         changelog_filename = str(params.get("changelog_filename") or "更新日志.txt").strip() or "更新日志.txt"
         kernel_notes = str(params.get("kernel_notes") or "")
         rootfs_notes = str(params.get("rootfs_notes") or "")
+        rootfs_title = str(params.get("rootfs_title") or "").replace("\r", "").replace("\n", "").strip()[:32] or "Rootfs 修改"
         include_changelog = bool(params.get("include_changelog", True))
         include_md5 = bool(params.get("include_md5", True))
         extra_files_req = params.get("extra_files") if isinstance(params.get("extra_files"), list) else []
@@ -1223,6 +1224,7 @@ class JobManager:
             "changelog_filename": changelog_filename,
             "kernel_notes": kernel_notes,
             "rootfs_notes": rootfs_notes,
+            "rootfs_title": rootfs_title,
             "archive_profile_safe": profile_safe,
             "archive_release": release,
             "archive_source_file": source_file,
@@ -1380,6 +1382,7 @@ class JobManager:
                         rootfs_notes,
                         image_filename=remote_image_name,
                         image_md5=img_md5,
+                        rootfs_title=cfg.get("rootfs_title") or "Rootfs 修改",
                     )
                     if changelog_text.strip():
                         tmp_dir = Path(tempfile.mkdtemp(prefix="rk_smb_log_", dir="/tmp"))

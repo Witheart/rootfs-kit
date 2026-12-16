@@ -1777,11 +1777,14 @@
                 <div id="sp-kernel-ref" class="small mono muted"></div>
                 <textarea id="sp-kernel-notes" rows="6" placeholder="默认留空；若本次包含内核修改，可在此逐条补充（如：- 修复 DP 1920x1080 黑屏问题）"></textarea>
               </label>
-              <label class="field">
-                <span>Rootfs 侧修改（默认预填归档 commit 说明）</span>
+              <div class="field">
+                <span class="row space-between center" style="gap:8px">
+                  <span id="sp-rootfs-label">Rootfs 侧修改（默认预填归档 commit 说明）</span>
+                  <button type="button" id="sp-rootfs-toggle-mode-btn" class="btn btn-ghost btn-xs hidden" style="padding:2px 8px">填入原提交说明</button>
+                </span>
                 <div id="sp-rootfs-ref" class="small mono muted"></div>
                 <textarea id="sp-rootfs-notes" rows="6" placeholder="填写根文件系统侧的修改说明..."></textarea>
-              </label>
+              </div>
             </div>
             <div class="subcard">
               <div class="small muted"><strong>最终上传的 <span id="sp-preview-fname" class="mono">更新日志.txt</span> 实时预览（UTF-8 / Windows 换行）：</strong></div>

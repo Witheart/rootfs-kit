@@ -3296,6 +3296,15 @@ done
                     smb_path = self.resolve_windows_unc_path(str(sub), host_ip=host_ip, shares=shares)
                     latest_smb_path = self.resolve_windows_unc_path(str(rel_root / "latest"), host_ip=host_ip, shares=shares) if is_latest else ""
 
+                    source_mode = (meta.get("SOURCE_MODE") or "").strip()
+                    if not source_mode:
+                        if meta.get("BOARD_HOST"):
+                            source_mode = "board"
+                        elif meta.get("BOARD_IMG"):
+                            source_mode = "board-img"
+                        elif meta.get("REPO_BRANCH") or meta.get("REPO_COMMIT"):
+                            source_mode = "from-git"
+
                     items.append({
                         "profile_id": p["id"],
                         "profile_name": p["PROFILE_NAME"],
@@ -3320,7 +3329,9 @@ done
                         "kernel_commit": meta.get("KERNEL_COMMIT", ""),
                         "repo_branch": meta.get("REPO_BRANCH", ""),
                         "repo_commit": meta.get("REPO_COMMIT", ""),
+                        "source_mode": source_mode,
                         "board_host": meta.get("BOARD_HOST", ""),
+                        "board_img": meta.get("BOARD_IMG", ""),
                         "total_bytes": total_bytes,
                         "files": files,
                     })

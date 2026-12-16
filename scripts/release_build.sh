@@ -1721,6 +1721,7 @@ archive_release_artifacts() {
         printf 'REPO_DIR="%s"\n' "$REPO_DIR"
         printf 'REPO_BRANCH="%s"\n' "$r_branch"
         printf 'REPO_COMMIT="%s"\n' "$r_sha"
+        printf 'SOURCE_MODE="%s"\n' "$([[ $FROM_GIT -eq 1 ]] && echo "from-git" || ([[ -n "$BOARD_HOST" ]] && echo "board" || echo "board-img"))"
         printf 'BOARD_HOST="%s"\n' "$BOARD_HOST"
         printf 'BOARD_IMG="%s"\n' "$BOARD_IMG"
         printf 'TARGET_ROOTFS_OUT="%s"\n' "$TARGET_ROOTFS_OUT"

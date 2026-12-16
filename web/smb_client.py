@@ -518,10 +518,12 @@ def format_changelog_text(
     rootfs_notes: str,
     image_filename: str = "",
     image_md5: str = "",
+    rootfs_title: str = "Rootfs 修改",
 ) -> str:
     """Format release changelog with Kernel/Rootfs sections and optional image MD5 (UTF-8 + Windows CRLF)."""
     k = (kernel_notes or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     r = (rootfs_notes or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    r_title = (rootfs_title or "Rootfs 修改").replace("\r", "").replace("\n", "").strip() or "Rootfs 修改"
     md5_val = (image_md5 or "").strip().lower()
     img_name = (image_filename or "").strip()
 
@@ -529,7 +531,7 @@ def format_changelog_text(
     if k:
         blocks.append(f"【Kernel 修改】\n{k}")
     if r:
-        blocks.append(f"【Rootfs 修改】\n{r}")
+        blocks.append(f"【{r_title}】\n{r}")
 
     if md5_val:
         if img_name:
