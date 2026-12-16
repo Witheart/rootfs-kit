@@ -1988,7 +1988,7 @@ if [[ $FROM_GIT -eq 0 && $NO_EXTRACT -eq 0 ]]; then
     chown -R "${SDK_USER}:$(id -gn "$SDK_USER" 2>/dev/null || echo "$SDK_USER")" "${REPO_DIR}/overlay" "${REPO_DIR}/meta" 2>/dev/null || true
     ensure_overlay_lfs_rules
     if [[ "${ROOTFS_KIT_WEB_EVENTS:-0}" == "1" ]]; then
-        DIFF_ST_OUT="$(run_as_sdk_user "git -C '$REPO_DIR' status --porcelain -- .gitattributes overlay meta 2>/dev/null || true")"
+        DIFF_ST_OUT="$(run_as_sdk_user "git -c core.quotepath=false -C '$REPO_DIR' status --porcelain -- .gitattributes overlay meta 2>/dev/null || true")"
         python3 -c '
 import json, sys
 lines = [ln for ln in sys.argv[1].splitlines() if ln.strip()]

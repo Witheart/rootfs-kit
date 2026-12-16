@@ -546,7 +546,7 @@ def inspect_git_repo(repo_dir: str, user: str) -> Dict[str, Any]:
         info["commit"] = sha
         info["commit_subject"] = subj
 
-    p_st = run_as_user(user, ["git", "-C", repo_dir, "status", "--porcelain"], timeout=15)
+    p_st = run_as_user(user, ["git", "-c", "core.quotepath=false", "-C", repo_dir, "status", "--porcelain"], timeout=15)
     if p_st.returncode == 0:
         lines = [ln for ln in p_st.stdout.splitlines() if ln.strip()]
         info["dirty_count"] = len(lines)
@@ -1669,7 +1669,7 @@ class Inspector:
                 },
             )
         try:
-            p_st = run_as_user(sdk_user, ["git", "-C", repo_dir, "status", "--porcelain"], timeout=15)
+            p_st = run_as_user(sdk_user, ["git", "-c", "core.quotepath=false", "-C", repo_dir, "status", "--porcelain"], timeout=15)
             dirty = [ln for ln in p_st.stdout.splitlines() if ln.strip()]
             if dirty:
                 raise RuntimeError(f"仓库存在 {len(dirty)} 项未提交改动，已阻止新建并切换分支，请先处理工作区。")
@@ -1768,7 +1768,7 @@ class Inspector:
         parts = p_meta.stdout.split("\x1f", 5)
 
         p_stat = run_as_user(sdk_user, ["git", "-C", repo_dir, "show", "--shortstat", "--format=", sha], timeout=15)
-        p_files = run_as_user(sdk_user, ["git", "-C", repo_dir, "diff-tree", "--no-commit-id", "--name-status", "-r", "--root", sha], timeout=15)
+        p_files = run_as_user(sdk_user, ["git", "-c", "core.quotepath=false", "-C", repo_dir, "diff-tree", "--no-commit-id", "--name-status", "-r", "--root", sha], timeout=15)
         files = []
         added = modified = deleted = 0
         for ln in p_files.stdout.splitlines():
@@ -1877,7 +1877,7 @@ class Inspector:
             raise RuntimeError("ROOTFS_REPO 不是有效的 Git 仓库")
         current_branch = p_head.stdout.strip()
 
-        p_dirty = run_as_user(sdk_user, ["git", "-C", repo_dir, "status", "--porcelain"], timeout=15)
+        p_dirty = run_as_user(sdk_user, ["git", "-c", "core.quotepath=false", "-C", repo_dir, "status", "--porcelain"], timeout=15)
         dirty_count = len([ln for ln in p_dirty.stdout.splitlines() if ln.strip()])
 
         fmt = "%(refname)\t%(refname:short)\t%(objectname:short)\t%(committerdate:short)\t%(subject)"
@@ -1933,7 +1933,7 @@ class Inspector:
         for bname in order:
             item = branch_map[bname]
             ref = item["ref"]
-            p_tree = run_as_user(sdk_user, ["git", "-C", repo_dir, "ls-tree", "--name-only", ref], timeout=10)
+            p_tree = run_as_user(sdk_user, ["git", "-c", "core.quotepath=false", "-C", repo_dir, "ls-tree", "--name-only", ref], timeout=10)
             top_names = [x.strip() for x in p_tree.stdout.splitlines() if x.strip()]
             top_set = set(top_names)
 
@@ -1982,7 +1982,7 @@ class Inspector:
 
             candidates = [f for f in top_names if self._is_base_candidate_file(f)]
             if "base" in top_set:
-                p_base_dir = run_as_user(sdk_user, ["git", "-C", repo_dir, "ls-tree", "--name-only", ref, "base/"], timeout=10)
+                p_base_dir = run_as_user(sdk_user, ["git", "-c", "core.quotepath=false", "-C", repo_dir, "ls-tree", "--name-only", ref, "base/"], timeout=10)
                 for bf in p_base_dir.stdout.splitlines():
                     bf = bf.strip()
                     if bf and self._is_base_candidate_file(bf):
@@ -2789,7 +2789,7 @@ class Inspector:
             sha, short_sha, dt, aname, aemail, subj = parts[0], parts[1], parts[2], parts[3], parts[4], parts[5]
 
             # Fast non-recursive tree inspection (root + base/ only; never recurses huge overlay/)
-            p_ls = run_as_user(sdk_user, ["git", "-C", repo_dir, "ls-tree", "--long", sha], timeout=10)
+            p_ls = run_as_user(sdk_user, ["git", "-c", "core.quotepath=false", "-C", repo_dir, "ls-tree", "--long", sha], timeout=10)
             entries: List[Tuple[str, str, int, str]] = []  # (otype, oid, size, path)
             has_base_conf = False
             has_base_dir = False
@@ -2809,7 +2809,7 @@ class Inspector:
                     entries.append((otype, oid, int(sz_str) if sz_str.isdigit() else 0, fpath))
 
             if has_base_dir:
-                p_bls = run_as_user(sdk_user, ["git", "-C", repo_dir, "ls-tree", "--long", sha, "base/"], timeout=10)
+                p_bls = run_as_user(sdk_user, ["git", "-c", "core.quotepath=false", "-C", repo_dir, "ls-tree", "--long", sha, "base/"], timeout=10)
                 for tln in p_bls.stdout.splitlines():
                     if "\t" not in tln:
                         continue
@@ -2973,7 +2973,7 @@ class Inspector:
             )
         try:
             # Safety check: refuse if working tree is dirty
-            p_st = run_as_user(sdk_user, ["git", "-C", repo_dir, "status", "--porcelain"], timeout=15)
+            p_st = run_as_user(sdk_user, ["git", "-c", "core.quotepath=false", "-C", repo_dir, "status", "--porcelain"], timeout=15)
             dirty_lines = [ln for ln in p_st.stdout.splitlines() if ln.strip()]
             if dirty_lines:
                 raise RuntimeError(f"仓库存在 {len(dirty_lines)} 项未提交改动，已阻止切换分支，请先手动处理工作区。")

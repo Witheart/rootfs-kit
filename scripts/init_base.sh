@@ -304,7 +304,7 @@ fi
 rk_acquire_lock "repo" "$REPO_DIR" "$PROFILE_NAME_VAL" "" "$REPO_DIR" "init_base" "$PROFILE_KEY_VAL"
 
 # Ensure working tree is clean before switching branch
-DIRTY_LINES="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") status --porcelain")"
+DIRTY_LINES="$(run_as_sdk_user "git -c core.quotepath=false -C $(esc_q "$REPO_DIR") status --porcelain")"
 if [[ -n "$DIRTY_LINES" ]]; then
     echo "错误: 数据仓工作区存在未提交改动，已中止建立底座（请先清理或提交工作区）：" >&2
     printf '%s\n' "$DIRTY_LINES" | awk 'NR<=20' >&2
@@ -654,7 +654,7 @@ else
     run_as_sdk_user "git -C $(esc_q "$REPO_DIR") -c user.name=$(esc_q "$GIT_AUTHOR_NAME") -c user.email=$(esc_q "$GIT_AUTHOR_EMAIL") commit -m $(esc_q "$COMMIT_MSG")"
     NEW_COMMIT="$(run_as_sdk_user "git -C $(esc_q "$REPO_DIR") rev-parse --short HEAD")"
     echo "  ✓ 已生成独立提交: ${NEW_COMMIT} (${TARGET_BRANCH})"
-    run_as_sdk_user "git --no-pager -C $(esc_q "$REPO_DIR") show --stat --oneline -n 1"
+    run_as_sdk_user "git --no-pager -c core.quotepath=false -C $(esc_q "$REPO_DIR") show --stat --oneline -n 1"
 fi
 
 PUSHED_JSON="false"

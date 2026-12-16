@@ -2081,7 +2081,7 @@
     if (!gi || !gi.dirty_count) return;
     $('gd-title').textContent = `${kind === 'kernel' ? 'SDK Kernel' : 'ROOTFS 数据仓'} 存在 ${gi.dirty_count} 项未提交改动`;
     $('gd-path').textContent = `仓库路径: ${gi.path}  |  当前分支: ${gi.branch}`;
-    const lines = gi.dirty_preview || [];
+    const lines = [...(gi.dirty_preview || [])];
     if (gi.dirty_count > lines.length) {
       lines.push(`... 共 ${gi.dirty_count} 项（仅展示前 ${lines.length} 项）`);
     }
