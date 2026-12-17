@@ -64,7 +64,7 @@ class RootfsKitHTTPServer(ThreadingHTTPServer):
 def load_app_changelog(tool_dir: Path) -> Dict[str, Any]:
     """Load structured release notes from web/changelog.json (newest first)."""
     cl_path = tool_dir / "web" / "changelog.json"
-    fallback = {"current": "v1.0.0-261215", "releases": []}
+    fallback = {"current": "v1.1.0-261217", "releases": []}
     if not cl_path.is_file():
         return fallback
     try:
@@ -72,7 +72,7 @@ def load_app_changelog(tool_dir: Path) -> Dict[str, Any]:
         if not isinstance(data, dict):
             return fallback
         releases = data.get("releases") if isinstance(data.get("releases"), list) else []
-        current = str(data.get("current") or (releases[0].get("version") if releases else "v1.0.0-261215"))
+        current = str(data.get("current") or (releases[0].get("version") if releases else "v1.1.0-261217"))
         return {"current": current, "releases": releases}
     except Exception:
         return fallback

@@ -1,6 +1,34 @@
 {
-  "current": "v1.0.0-261215",
+  "current": "v1.1.0-261217",
   "releases": [
+    {
+      "version": "v1.1.0-261217",
+      "date": "2026-12-17",
+      "title": "Gitea 后台临时改道与令牌鉴权、安全快进拉取、板端直拉前 APT/sync 强校验",
+      "summary": "打通磁盘纯 SSH 与 Web 后台 Gitea Personal Access Token 协同工作流，增强板端打包前的系统完整性防呆与多处界面体验。",
+      "sections": [
+        {
+          "kind": "feat",
+          "label": "新增功能",
+          "items": [
+            "支持后台 Git / Git LFS 子进程临时 SSH→HTTP URL 改道（通过 git -c url.<http>.insteadOf=<ssh> 兼容 Git 2.25.1 + Git LFS 2.9.2），全程不改动磁盘仓库 .git/config 的 SSH 配置，与个人 Gitea Personal Access Token（限 repository 权限）无缝配合；终端手工运行脚本保持直连 SSH 不受影响。",
+            "SDK Kernel 与 ROOTFS 数据仓操作栏拆分「获取 (git fetch)」与「拉取 (git pull --ff-only)」按钮：拉取仅执行安全快进合并且跳过 LFS 大文件自动下载，遇到本地冲突或分支分叉自动中止保护。",
+            "板端直拉（--board）前新增软件包完整性强制校验：自动执行 dpkg --audit（要求零输出）与 apt-get check（要求零报错退出码为 0），拦截半安装包、未配置包或依赖断层，并在 rsync 前自动在板端执行 sync 落盘（同步更新 Web「打包流程」文档与独立脚本仓库）。",
+            "公用服务器 (SMB) 发布日志智能区分来源：Git 离线还原归档默认使用【Rootfs 版本】并预填「沿用现有版本：<分支> @ <commit>」，避免误读为本次修改了 Rootfs，同时支持一键切换填入原提交说明。"
+          ]
+        },
+        {
+          "kind": "fix",
+          "label": "优化与修复",
+          "items": [
+            "所有输出文件路径的 Git 查询命令统一加上 -c core.quotepath=false，修复未提交改动弹窗与变更明细中中文文件名显示为八进制转义乱码（\\350\\247...）及异常折行问题。",
+            "修复 Git 离线还原（--from-git）目标提交预览丢失原始多行换行的问题，并在长提交说明下支持内部滚动。",
+            "截断原生历史提交下拉框选项文案并补齐下方完整折行预览，彻底修复双屏/超长提交说明导致原生 select 跨屏溢出的问题。",
+            "固定「发布到公用服务器 (SMB)」弹窗高度并优化目录切换过渡，消除切换目录时窗口高度跳动与闪烁；同步加固 web/data.local 目录与敏感凭据文件权限为 700/600。"
+          ]
+        }
+      ]
+    },
     {
       "version": "v1.0.0-261215",
       "date": "2026-12-15",

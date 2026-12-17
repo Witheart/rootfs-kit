@@ -32,7 +32,7 @@
     tourBootedForUser: '',
     credSetupBootedForUser: '',
     defaultReleaseOutDir: '',
-    appVersion: 'v1.0.0-261215',
+    appVersion: 'v1.1.0-261217',
     changelogData: null,
     selectedChangelogVer: '',
     archivesItems: [],
